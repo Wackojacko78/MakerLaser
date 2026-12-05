@@ -81,6 +81,10 @@ pub(crate) trait Link {
     fn read_line(&mut self) -> Result<Option<String>>;
     /// Drops anything already received but not yet read.
     fn discard_pending(&mut self);
+    /// False once the link has detected that the other end is gone.
+    fn is_open(&self) -> bool {
+        true
+    }
 }
 
 struct SerialLink {
@@ -465,6 +469,13 @@ impl Link for ActiveLink {
             ActiveLink::Net(l) => l.discard_pending(),
         }
     }
+
+    fn is_open(&self) -> bool {
+        match self {
+            ActiveLink::Serial(l) => l.is_open(),
+            ActiveLink::Net(l) => l.is_open(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -485,9 +496,12 @@ impl GrblController {
     /// port (81 for WebSocket, 23 for Telnet). A network controller does not reset when a
     /// client connects, so instead of waiting for a banner this asks for a status report.
     pub fn connect_network(&mut self, protocol: NetProtocol, host: &str, port: u16) -> Result<()> {
-        if self.link.is_some() {
+        if self.is_connected() {
             return Err(MachineError::AlreadyConnected);
         }
+        // A network link that has failed is stale: drop it so a new connection can take its
+        // place without the user having to Disconnect first.
+        self.link = None;
         let mut link = NetLink::connect(protocol, host, port)?;
         if let Err(e) = query_status(&mut link, Duration::from_secs(3)) {
             return Err(match e {
@@ -545,7 +559,10 @@ impl Controller for GrblController {
     }
 
     fn is_connected(&self) -> bool {
-        self.link.is_some()
+        match &self.link {
+            Some(link) => link.is_open(),
+            None => false,
+        }
     }
 
     fn query_status(&mut self) -> Result<GrblStatus> {

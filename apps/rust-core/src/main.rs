@@ -35,6 +35,7 @@ fn main() {
             machine_cmds::list_serial_ports,
             machine_cmds::machine_connect,
             machine_cmds::machine_disconnect,
+            machine_cmds::machine_is_connected,
             machine_cmds::machine_status,
             machine_cmds::machine_jog,
             machine_cmds::machine_home,

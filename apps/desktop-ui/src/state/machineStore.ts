@@ -3,6 +3,7 @@ import type { GrblStatus, SerialPortInfo } from '@/types/domain';
 
 interface MachineState {
   connected: boolean;
+  reconnecting: boolean;
   simulated: boolean;
   port: string;
   baud: number;
@@ -12,6 +13,8 @@ interface MachineState {
   jogStep: number;
 
   setConnected: (connected: boolean, simulated: boolean) => void;
+  setReconnecting: (reconnecting: boolean) => void;
+  markConnectionLost: (autoReconnect: boolean) => void;
   setPort: (port: string) => void;
   setBaud: (baud: number) => void;
   setPorts: (ports: SerialPortInfo[]) => void;
@@ -22,6 +25,7 @@ interface MachineState {
 
 export const useMachineStore = create<MachineState>((set) => ({
   connected: false,
+  reconnecting: false,
   simulated: false,
   port: '',
   baud: 115200,
@@ -30,7 +34,10 @@ export const useMachineStore = create<MachineState>((set) => ({
   status: null,
   jogStep: 10,
 
-  setConnected: (connected, simulated) => set({ connected, simulated, status: null }),
+  setConnected: (connected, simulated) => set({ connected, simulated, reconnecting: false, status: null }),
+  setReconnecting: (reconnecting) => set({ reconnecting }),
+  markConnectionLost: (autoReconnect) =>
+    set({ connected: false, reconnecting: autoReconnect, simulated: false, status: null }),
   setPort: (port) => set({ port }),
   setBaud: (baud) => set({ baud }),
   setPorts: (ports) =>

@@ -177,6 +177,11 @@ pub fn machine_disconnect(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+pub fn machine_is_connected(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.controller()?.is_connected())
+}
+
+#[tauri::command(async)]
 pub fn machine_status(state: State<'_, AppState>) -> Result<GrblStatus, String> {
     let mut controller = state.controller()?;
     controller.query_status().map_err(|e| e.to_string())
