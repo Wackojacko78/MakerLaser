@@ -8,6 +8,8 @@
 //!   [`RealtimeControl`] handle so they work while a job holds the controller.
 //! * All protocol logic is generic over a [`Link`], so it is unit-tested against a fake
 //!   GRBL without hardware (see the tests at the bottom of this file).
+//! * The same protocol runs over USB serial or over the network (FluidNC over WebSocket or
+//!   Telnet, see `net.rs`): only the link differs.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -20,6 +22,7 @@ use crate::controller::{strip_comments, Controller, RealtimeControl};
 use crate::error::{MachineError, Result};
 use crate::grbl_codes;
 use crate::job_control::{JobControl, JobEvent};
+use crate::net::{NetLink, NetProtocol};
 use crate::status::{parse_status_line, GrblStatus, MachineState};
 
 const PORT_READ_TIMEOUT: Duration = Duration::from_millis(100);
@@ -37,12 +40,35 @@ const CONSOLE_MOTION_TIMEOUT: Duration = Duration::from_secs(60);
 const RX_BUFFER_BYTES: usize = 120;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-type SharedWriter = Arc<Mutex<Box<dyn SerialPort>>>;
+/// Where outgoing bytes go: a serial port, a TCP socket, or a WebSocket (which wraps each
+/// send in a frame). Shared with the real-time handle so STOP works while a job streams.
+pub(crate) trait ByteSink: Send {
+    fn send_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+    /// Answers a WebSocket ping. Nothing to do on other links.
+    fn pong(&mut self, _payload: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Says goodbye before the link is dropped. Nothing to do on other links.
+    fn close(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
-fn lock(writer: &SharedWriter) -> Result<MutexGuard<'_, Box<dyn SerialPort>>> {
+struct SerialSink(Box<dyn SerialPort>);
+
+impl ByteSink for SerialSink {
+    fn send_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write_all(bytes)?;
+        self.0.flush()
+    }
+}
+
+pub(crate) type SharedWriter = Arc<Mutex<Box<dyn ByteSink>>>;
+
+pub(crate) fn lock(writer: &SharedWriter) -> Result<MutexGuard<'_, Box<dyn ByteSink>>> {
     writer
         .lock()
-        .map_err(|_| MachineError::InternalState("serial writer lock was poisoned".into()))
+        .map_err(|_| MachineError::InternalState("machine writer lock was poisoned".into()))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -66,9 +92,7 @@ struct SerialLink {
 
 impl Link for SerialLink {
     fn send(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut guard = lock(&self.writer)?;
-        guard.write_all(bytes)?;
-        guard.flush()?;
+        lock(&self.writer)?.send_bytes(bytes)?;
         Ok(())
     }
 
@@ -112,9 +136,7 @@ struct GrblRealtimeHandle {
 
 impl GrblRealtimeHandle {
     fn send(&self, byte: u8) -> Result<()> {
-        let mut guard = lock(&self.writer)?;
-        guard.write_all(&[byte])?;
-        guard.flush()?;
+        lock(&self.writer)?.send_bytes(&[byte])?;
         Ok(())
     }
 }
@@ -407,9 +429,47 @@ fn validate_finite(values: &[f64]) -> Result<()> {
 // Controller
 // ---------------------------------------------------------------------------------------
 
+/// The link in use: USB serial or the network.
+enum ActiveLink {
+    Serial(SerialLink),
+    Net(NetLink),
+}
+
+impl ActiveLink {
+    fn writer(&self) -> SharedWriter {
+        match self {
+            ActiveLink::Serial(l) => l.writer.clone(),
+            ActiveLink::Net(l) => l.writer(),
+        }
+    }
+}
+
+impl Link for ActiveLink {
+    fn send(&mut self, bytes: &[u8]) -> Result<()> {
+        match self {
+            ActiveLink::Serial(l) => l.send(bytes),
+            ActiveLink::Net(l) => l.send(bytes),
+        }
+    }
+
+    fn read_line(&mut self) -> Result<Option<String>> {
+        match self {
+            ActiveLink::Serial(l) => l.read_line(),
+            ActiveLink::Net(l) => l.read_line(),
+        }
+    }
+
+    fn discard_pending(&mut self) {
+        match self {
+            ActiveLink::Serial(l) => l.discard_pending(),
+            ActiveLink::Net(l) => l.discard_pending(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct GrblController {
-    link: Option<SerialLink>,
+    link: Option<ActiveLink>,
 }
 
 impl GrblController {
@@ -417,8 +477,32 @@ impl GrblController {
         Self::default()
     }
 
-    fn link(&mut self) -> Result<&mut SerialLink> {
+    fn link(&mut self) -> Result<&mut ActiveLink> {
         self.link.as_mut().ok_or(MachineError::NotConnected)
+    }
+
+    /// Connects over the network to a controller such as FluidNC. `port` 0 means the usual
+    /// port (81 for WebSocket, 23 for Telnet). A network controller does not reset when a
+    /// client connects, so instead of waiting for a banner this asks for a status report.
+    pub fn connect_network(&mut self, protocol: NetProtocol, host: &str, port: u16) -> Result<()> {
+        if self.link.is_some() {
+            return Err(MachineError::AlreadyConnected);
+        }
+        let mut link = NetLink::connect(protocol, host, port)?;
+        if let Err(e) = query_status(&mut link, Duration::from_secs(3)) {
+            return Err(match e {
+                MachineError::Timeout => MachineError::Network(format!(
+                    "{} accepted the {} connection but did not answer a status request. Check that it is a FluidNC or GRBL controller and that the port is right.",
+                    link.address(),
+                    protocol.label()
+                )),
+                other => other,
+            });
+        }
+        link.discard_pending();
+        log::info!("connected to {} over {}", link.address(), protocol.label());
+        self.link = Some(ActiveLink::Net(link));
+        Ok(())
     }
 }
 
@@ -431,8 +515,9 @@ impl Controller for GrblController {
             .timeout(PORT_READ_TIMEOUT)
             .open()?;
         let reader_port = port.try_clone()?;
+        let sink: Box<dyn ByteSink> = Box::new(SerialSink(port));
         let mut link = SerialLink {
-            writer: Arc::new(Mutex::new(port)),
+            writer: Arc::new(Mutex::new(sink)),
             reader: BufReader::new(reader_port),
             partial: Vec::new(),
         };
@@ -450,7 +535,7 @@ impl Controller for GrblController {
             return Err(MachineError::NoResponse(port_name.to_string()));
         }
         log::info!("connected to GRBL on {port_name} at {baud_rate} baud");
-        self.link = Some(link);
+        self.link = Some(ActiveLink::Serial(link));
         Ok(())
     }
 
@@ -544,9 +629,7 @@ impl Controller for GrblController {
 
     fn realtime_handle(&self) -> Option<Arc<dyn RealtimeControl>> {
         self.link.as_ref().map(|l| {
-            Arc::new(GrblRealtimeHandle {
-                writer: l.writer.clone(),
-            }) as Arc<dyn RealtimeControl>
+            Arc::new(GrblRealtimeHandle { writer: l.writer() }) as Arc<dyn RealtimeControl>
         })
     }
 }

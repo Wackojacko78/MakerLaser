@@ -79,8 +79,10 @@ one, add a row to the table above with the date and what you saw.
   against runaway files, but the limits themselves have not been tested against huge real ones.
 * **The licences of the built-in fonts.** `node scripts/font-licenses.mjs` lists the licence each
   font package declares; check its output before a public release (THIRD_PARTY_NOTICES.md).
-* **Network connections** (WebSocket and Telnet, for example FluidNC): the setting is stored and
-  validated, but only USB serial connects. See `docs/connection.md`.
+* **Network connections** (WebSocket and Telnet, for example FluidNC): built and tested against fake
+  FluidNC servers on the computer itself (tests in `packages/machine/src/net.rs`), but not yet on a real
+  FluidNC board over Wi-Fi: connect, status, jog, frame, a job, Pause, Resume and STOP, and pulling
+  the Wi-Fi mid-job. See `docs/connection.md`.
 
 ## How a change is checked before it is merged
 

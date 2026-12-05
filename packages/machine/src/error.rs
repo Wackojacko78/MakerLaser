@@ -14,6 +14,10 @@ pub enum MachineError {
     #[error("the machine connection was lost")]
     Disconnected,
 
+    /// A network connection problem, already worded as a full sentence for the user.
+    #[error("{0}")]
+    Network(String),
+
     #[error("serial port error: {0}")]
     SerialPort(#[from] serialport::Error),
 

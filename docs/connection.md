@@ -8,14 +8,34 @@ A machine profile can say how MakerLaser reaches the machine:
 | `websocket` | WebSocket to a network controller such as FluidNC | host name or IPv4 address | `0` = usual port, 81 |
 | `telnet` | Raw TCP (Telnet) to a network controller such as FluidNC | host name or IPv4 address | `0` = usual port, 23 |
 
-**Only USB serial can connect today.** A machine set to `websocket` or `telnet` is stored, validated, saved in the
-project, in saved presets and in machine files, but pressing Connect says so and does nothing. (The simulator still
-works.) Network connections are the next step.
+All three connect. Over the network, MakerLaser speaks the same GRBL protocol as over USB: jogging,
+Set origin, Frame, the console box, jobs, Pause, Resume and STOP all work the same way.
 
 ## Where to set it
 
-Machine window, **Connection**. Choosing a preset or importing a machine file that has no connection sets the machine back
+Machine window, **Connection**: choose WebSocket (FluidNC) or Telnet, type the address and, if needed,
+the port. Choosing a preset or importing a machine file that has no connection sets the machine back
 to USB serial.
+
+## Connecting
+
+In the console, untick **Simulator** and press **Connect**. For a network machine the console shows
+the address instead of the serial port and baud rate. The laser and the computer must be on the same
+network.
+
+- Use the IP address if the name (for example `fluidnc.local`) is not found. Names ending in `.local`
+  need the computer to support mDNS; Windows 10 and later normally do.
+- FluidNC takes several network clients at once, so its own web page (WebUI) can stay open, but only
+  one program should send a job at a time.
+- A FluidNC board does not reset when MakerLaser connects (a USB board usually does), so a position or
+  origin set earlier is kept.
+
+## When the network drops
+
+If nothing arrives for 3 seconds, MakerLaser asks the controller for a status report. If that is not
+answered within 8 more seconds, the connection is treated as lost: a running job stops with an error,
+and you connect again. The controller finishes only what is already in its small buffer (a few lines)
+and then waits. **Use the laser's own power switch or emergency stop if the head keeps moving.**
 
 ## In files
 
@@ -43,5 +63,12 @@ http://wiki.fluidnc.com/en/support/interface/websockets
 ## Rust
 
 `ConnectionKind`, `ConnectionSettings` and `host_problem` are in `packages/common/src/machine.rs`, with
-`MachineProfile::uses_network()`. `machine_connect` in `apps/rust-core` refuses a network machine unless the simulator is
-used. `host_problem` and `hostProblem` (`apps/desktop-ui/src/lib/connectionSettings.ts`) must stay in step.
+`MachineProfile::uses_network()`. `host_problem` and `hostProblem` (`apps/desktop-ui/src/lib/connectionSettings.ts`)
+must stay in step.
+
+The network link is `packages/machine/src/net.rs`, written with the standard library only (no extra crates): a
+small WebSocket client (handshake, masked text frames out, text, binary, ping and close frames in; FluidNC's web
+interface messages such as `CURRENT_ID:` are dropped) and a plain TCP link for Telnet. `GrblController::connect_network`
+uses it, and everything above the link (character-counting streaming, STOP through the real-time handle) is the
+same code as for USB. `machine_connect` in `apps/rust-core` picks the link from the machine's connection setting;
+the simulator ignores it.

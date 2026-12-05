@@ -2,7 +2,7 @@ import { NumberField } from '@/components/NumberField';
 import {
   CONNECTION_KINDS,
   KIND_LABEL,
-  NETWORK_NOT_READY,
+  NETWORK_HINT,
   connectionOf,
   connectionProblems,
   describeConnection,
@@ -66,7 +66,7 @@ export function MachineConnectionFields() {
             title="0 means the usual port: 81 for WebSocket, 23 for Telnet"
           />
           <span />
-          <span className="hint">{problems.length > 0 ? problems.join(' ') : `${describeConnection(c)}. ${NETWORK_NOT_READY}`}</span>
+          <span className="hint">{problems.length > 0 ? problems.join(' ') : `${describeConnection(c)}. ${NETWORK_HINT}`}</span>
         </>
       )}
     </>

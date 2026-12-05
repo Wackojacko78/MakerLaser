@@ -1,5 +1,29 @@
 # MakerLaser: where we are up to
 
+## LATEST (2026-12-05): this section wins over everything below it
+
+- Main was at 19f0044 when this work started. Everything planned up to and including bitmap trace, node editing
+  and image engraving stage 2 is merged. The version is still 0.1.0; hardware tests for 0.2.0 are still Lee's job.
+- **Wi-Fi (branch `wifi-connection`)**: WebSocket and Telnet connections to FluidNC now really connect.
+  - Rust: new `packages/machine/src/net.rs` (std only, no new crates): WebSocket client, Telnet link, quiet-link
+    check (status request after 3 s of silence, lost after 8 s more). `grbl.rs`: the shared writer is now a
+    `ByteSink` (serial, TCP or WebSocket) and `GrblController::connect_network`; the GRBL protocol code is unchanged.
+    `machine_cmds.rs`: `machine_connect` uses the machine's connection setting instead of refusing it.
+  - UI: the console shows the address instead of port and baud for a network machine, syncs the project before
+    connecting, and says "Connecting…". `connectPlan` in lib/connectionSettings.ts, with tests.
+  - Tests: 11 new Rust tests in net.rs, including fake FluidNC servers on 127.0.0.1 (WebSocket and Telnet) that
+    connect, jog, send `$I`, run a 40-line job and take Pause / Resume / STOP; one test takes about 11 s on purpose
+    (the lost-link check). The assistant had no Rust compiler: the first `cargo build` and `cargo test` were on Lee's PC.
+  - NOT yet tried on the real TTS-55 Pro over Wi-Fi. Test order: Connect, status, jog, Set origin, Frame (laser off),
+    a small job on scrap, Pause / Resume, STOP, then turn the router off mid-jog to see the lost-link message.
+  - Possible tuning after real tests: GRBL character counting still assumes a 120-byte buffer; over Wi-Fi each `ok`
+    takes longer, so dense raster jobs may stutter. FluidNC's buffer is bigger, so this could be raised for network links.
+- **Next, in order**: (1) Lee tests Wi-Fi on the laser. (2) Send to Laser: upload the generated G-code to the FluidNC
+  SD card (HTTP upload) with a small manifest (name, size, origin, time). (3) Phone remote: a first stand-alone
+  mlremote.html was written on 2026-12-03, outside the repo, for Lee to put on the FluidNC flash and test; fold it in
+  once it is proven. (4) A QR code in MakerLaser that opens the phone page.
+- Each session: Lee runs C:\Dev\ml-bundle.bat (packs the repo into ml-partN.txt files) and uploads them.
+
 ## START HERE (written at the end of 2026-10-14)
 
 This section is the current state and the plan. The sections below it are a log of earlier updates, kept for history. Where one of them

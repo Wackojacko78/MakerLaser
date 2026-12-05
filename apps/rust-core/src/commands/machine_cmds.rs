@@ -10,9 +10,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use makerlaser_common::machine::{ConnectionKind, ConnectionSettings};
 use makerlaser_common::{Point2, ProjectFile};
 use makerlaser_machine::{
-    AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, Simulator,
+    AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, NetProtocol, Simulator,
 };
 use serde::Serialize;
 use tauri::{Emitter, State};
@@ -113,26 +114,50 @@ pub fn machine_connect(
     if is_running(&state) {
         return Err("A job is running. Stop it before reconnecting.".to_string());
     }
-    // Only USB serial can connect for now. Say so plainly instead of trying a serial port.
-    if !simulate && lock(&state.project)?.machine.uses_network() {
-        return Err(
-            "This machine is set to connect over the network, which MakerLaser cannot do yet. Choose USB serial in the Machine window, or use the simulator."
-                .to_string(),
-        );
+    // A machine set to WebSocket or Telnet connects over the network; `port` and `baud` are
+    // then not used. The simulator ignores the machine's connection setting.
+    let network: Option<ConnectionSettings> = if simulate {
+        None
+    } else {
+        lock(&state.project)?
+            .machine
+            .connection
+            .clone()
+            .filter(ConnectionSettings::is_network)
+    };
+    if let Some(c) = &network {
+        let problems = c.problems();
+        if !problems.is_empty() {
+            return Err(problems.join(" "));
+        }
     }
     let mut controller = state.controller()?;
     if controller.is_connected() {
         return Err("Already connected. Disconnect first.".to_string());
     }
-    let mut next: Box<dyn makerlaser_machine::Controller> = if simulate {
-        Box::new(Simulator::new())
+    let next: Box<dyn makerlaser_machine::Controller> = if simulate {
+        let mut sim = Simulator::new();
+        makerlaser_machine::Controller::connect(&mut sim, &port, baud)
+            .map_err(|e| e.to_string())?;
+        Box::new(sim)
+    } else if let Some(c) = &network {
+        let protocol = match c.kind {
+            ConnectionKind::Telnet => NetProtocol::Telnet,
+            _ => NetProtocol::WebSocket,
+        };
+        let mut grbl = GrblController::new();
+        grbl.connect_network(protocol, c.host.trim(), c.port)
+            .map_err(|e| e.to_string())?;
+        Box::new(grbl)
     } else {
-        Box::new(GrblController::new())
+        if !(300..=4_000_000).contains(&baud) {
+            return Err("Choose a valid baud rate (GRBL normally uses 115200).".to_string());
+        }
+        let mut grbl = GrblController::new();
+        makerlaser_machine::Controller::connect(&mut grbl, &port, baud)
+            .map_err(|e| e.to_string())?;
+        Box::new(grbl)
     };
-    if !simulate && !(300..=4_000_000).contains(&baud) {
-        return Err("Choose a valid baud rate (GRBL normally uses 115200).".to_string());
-    }
-    next.connect(&port, baud).map_err(|e| e.to_string())?;
     *lock(&state.realtime)? = next.realtime_handle();
     *controller = next;
     state.clear_user_origin();

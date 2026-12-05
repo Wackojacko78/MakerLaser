@@ -11,6 +11,7 @@ import {
   normaliseCommand,
   stepHistory,
 } from '@/lib/consoleCommand';
+import { connectPlan, connectionOf, describeConnection } from '@/lib/connectionSettings';
 import { errorMessage, formatDuration } from '@/lib/format';
 import {
   FRAME_LASER_MAX_PERCENT,
@@ -102,6 +103,11 @@ export function MachineConsole() {
   const job = useJobStore();
   const revision = useProjectStore((s) => s.revision);
   const baudFromProject = useProjectStore((s) => s.project?.machine.baud_rate);
+  // The stored object (a stable reference), so the selector does not make a new value each time.
+  const connectionSetting = useProjectStore((s) => s.project?.machine.connection);
+  const connection = connectionOf({ connection: connectionSetting });
+  const network = connection.kind !== 'serial';
+  const [connecting, setConnecting] = useState(false);
   const notify = useNoticeStore((s) => s.show);
   const [tab, setTab] = useState<Tab>('console');
   const [preflight, setPreflight] = useState(false);
@@ -216,14 +222,22 @@ export function MachineConsole() {
 
   const connect = async () => {
     const simulate = machine.useSimulator;
-    if (!simulate && machine.port === '') {
-      notify('warning', 'Choose a serial port first (or tick Simulator).');
+    const plan = connectPlan(connection, simulate, machine.port);
+    if (plan.blocker) {
+      notify('warning', plan.blocker);
       return;
     }
-    await run(simulate ? 'Simulator connected' : `Connected to ${machine.port}`, async () => {
-      await api.connect(simulate ? 'SIMULATOR' : machine.port, machine.baud, simulate);
-      useMachineStore.getState().setConnected(true, simulate);
-    });
+    setConnecting(true);
+    try {
+      await run(simulate ? 'Simulator connected' : `Connected to ${plan.label}`, async () => {
+        // The Rust side reads the address from its copy of the project, so send the latest first.
+        if (plan.network) await useProjectStore.getState().sync();
+        await api.connect(simulate ? 'SIMULATOR' : machine.port, machine.baud, simulate);
+        useMachineStore.getState().setConnected(true, simulate);
+      });
+    } finally {
+      setConnecting(false);
+    }
   };
 
   const disconnect = () =>
@@ -266,30 +280,40 @@ export function MachineConsole() {
             <input type="checkbox" checked={machine.useSimulator} disabled={machine.connected} onChange={(e) => machine.setUseSimulator(e.target.checked)} />
             Simulator
           </label>
+          {network && !machine.useSimulator ? (
+            <div className="row">
+              <small title="Change the address in the Machine window">{describeConnection(connection)}</small>
+            </div>
+          ) : (
+            <div className="row">
+              <select disabled={machine.connected || machine.useSimulator} value={machine.port} onChange={(e) => machine.setPort(e.target.value)}>
+                {machine.ports.length === 0 && <option value="">No serial ports</option>}
+                {machine.ports.map((p) => (
+                  <option key={p.name} value={p.name}>{p.name}{p.description ? ` – ${p.description}` : ''}</option>
+                ))}
+              </select>
+              <button className="mini" disabled={machine.connected} onClick={() => void refreshPorts()} title="Refresh ports">⟳</button>
+            </div>
+          )}
           <div className="row">
-            <select disabled={machine.connected || machine.useSimulator} value={machine.port} onChange={(e) => machine.setPort(e.target.value)}>
-              {machine.ports.length === 0 && <option value="">No serial ports</option>}
-              {machine.ports.map((p) => (
-                <option key={p.name} value={p.name}>{p.name}{p.description ? ` – ${p.description}` : ''}</option>
-              ))}
-            </select>
-            <button className="mini" disabled={machine.connected} onClick={() => void refreshPorts()} title="Refresh ports">⟳</button>
-          </div>
-          <div className="row">
-            <select disabled={machine.connected || machine.useSimulator} value={machine.baud} onChange={(e) => machine.setBaud(Number(e.target.value))}>
-              {[...new Set([machine.baud, ...BAUDS])].map((b) => (
-                <option key={b} value={b}>{b} baud</option>
-              ))}
-            </select>
+            {!(network && !machine.useSimulator) && (
+              <select disabled={machine.connected || machine.useSimulator} value={machine.baud} onChange={(e) => machine.setBaud(Number(e.target.value))}>
+                {[...new Set([machine.baud, ...BAUDS])].map((b) => (
+                  <option key={b} value={b}>{b} baud</option>
+                ))}
+              </select>
+            )}
             {machine.connected ? (
               <button onClick={() => void disconnect()} disabled={job.running}>Disconnect</button>
             ) : (
-              <button className="accent" onClick={() => void connect()}>Connect</button>
+              <button className="accent" disabled={connecting} onClick={() => void connect()}>
+                {connecting ? 'Connecting…' : 'Connect'}
+              </button>
             )}
           </div>
           <small className={`state ${machine.status?.state ?? ''}`}>
             {machine.connected
-              ? `${machine.simulated ? 'Simulator' : 'GRBL'}: ${machine.status?.state ?? '…'}${
+              ? `${machine.simulated ? 'Simulator' : network ? 'FluidNC' : 'GRBL'}: ${machine.status?.state ?? '…'}${
                   machine.status ? `  X${machine.status.position.x.toFixed(1)} Y${machine.status.position.y.toFixed(1)}` : ''
                 }`
               : 'Not connected'}

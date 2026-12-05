@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_KINDS,
+  connectPlan,
   connectionOf,
   connectionProblems,
   connectionToEntry,
@@ -133,5 +134,26 @@ describe('connectionToEntry', () => {
   });
   it('knows exactly three kinds', () => {
     expect([...CONNECTION_KINDS]).toEqual(['serial', 'websocket', 'telnet']);
+  });
+});
+
+describe('connectPlan', () => {
+  const ws = { kind: 'websocket' as const, host: '192.168.1.50', port: 0 };
+  it('uses the simulator whatever the machine is set to', () => {
+    expect(connectPlan(ws, true, '')).toEqual({ label: 'Simulator', blocker: null, network: false });
+  });
+  it('needs a serial port for USB serial', () => {
+    const serial = { kind: 'serial' as const, host: '', port: 0 };
+    expect(connectPlan(serial, false, '').blocker).toMatch(/serial port/);
+    expect(connectPlan(serial, false, 'COM3')).toEqual({ label: 'COM3', blocker: null, network: false });
+  });
+  it('connects a network machine without a serial port', () => {
+    expect(connectPlan(ws, false, '')).toEqual({ label: 'WebSocket (FluidNC) 192.168.1.50:81', blocker: null, network: true });
+    expect(connectPlan({ kind: 'telnet', host: 'fluidnc.local', port: 2323 }, false, 'COM3').label).toBe('Telnet / raw TCP fluidnc.local:2323');
+  });
+  it('stops on a bad address and says where to fix it', () => {
+    const plan = connectPlan({ kind: 'websocket', host: 'http://x', port: 0 }, false, '');
+    expect(plan.network).toBe(true);
+    expect(plan.blocker).toMatch(/Machine window/);
   });
 });

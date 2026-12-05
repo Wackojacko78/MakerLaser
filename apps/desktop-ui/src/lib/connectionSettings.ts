@@ -5,8 +5,8 @@
 // (tests/connectionSettings.test.ts). The address rules mirror `host_problem` in
 // packages/common/src/machine.rs: keep the two in step.
 //
-// Only USB serial can connect for now. A machine set to a network connection is stored,
-// validated, saved and exported, and MakerLaser says plainly that it cannot connect yet.
+// A machine set to WebSocket or Telnet connects over the network (Rust: packages/machine/src/net.rs);
+// the console then shows the address instead of the serial port and baud rate.
 
 import type { ConnectionKind, ConnectionSettings } from '@/types/domain';
 
@@ -21,9 +21,9 @@ export const KIND_LABEL: Readonly<Record<ConnectionKind, string>> = {
   telnet: 'Telnet / raw TCP',
 };
 
-/** Same wording as the refusal in apps/rust-core (machine_connect). */
-export const NETWORK_NOT_READY =
-  'This machine is set to connect over the network, which MakerLaser cannot do yet. Choose USB serial in the Machine window, or use the simulator.';
+/** Shown under the address in the Machine window. */
+export const NETWORK_HINT =
+  'Press Connect in the console (with Simulator unticked). The laser and this computer must be on the same network.';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -118,4 +118,26 @@ export function connectionToEntry(c: Partial<ConnectionSettings> | null | undefi
   const full = connectionOf({ connection: c });
   if (full.kind === 'serial') return undefined;
   return { kind: full.kind, host: full.host.trim(), port: full.port };
+}
+
+/** What Connect in the console will do: a label for the log, and why it cannot go yet (null when it can). */
+export function connectPlan(
+  c: ConnectionSettings,
+  simulate: boolean,
+  serialPort: string,
+): { label: string; blocker: string | null; network: boolean } {
+  if (simulate) return { label: 'Simulator', blocker: null, network: false };
+  if (c.kind === 'serial') {
+    return {
+      label: serialPort || KIND_LABEL.serial,
+      blocker: serialPort === '' ? 'Choose a serial port first (or tick Simulator).' : null,
+      network: false,
+    };
+  }
+  const problems = connectionProblems(c);
+  return {
+    label: describeConnection(c),
+    blocker: problems.length > 0 ? `${problems.join(' ')} Set the address in the Machine window.` : null,
+    network: true,
+  };
 }

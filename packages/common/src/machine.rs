@@ -31,7 +31,7 @@ pub enum MachineOrigin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionKind {
-    /// A USB serial port: the default, and the only kind that can connect today.
+    /// A USB serial port: the default.
     #[default]
     Serial,
     /// A WebSocket to a network controller such as FluidNC (usually port 81).
@@ -40,8 +40,8 @@ pub enum ConnectionKind {
     Telnet,
 }
 
-/// Where and how to reach the machine. A network connection is stored, validated and saved, but
-/// MakerLaser refuses to connect with one for now (see `machine_connect`).
+/// Where and how to reach the machine: USB serial, or FluidNC over the network (see
+/// `machine_connect` in apps/rust-core and `net.rs` in packages/machine).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ConnectionSettings {
     #[serde(default)]

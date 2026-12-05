@@ -46,8 +46,8 @@ Since 0.1.0:
 
 ## Soon
 
-* **Network connections.** WebSocket and Telnet (FluidNC) settings are stored today, but only USB
-  serial connects (docs/connection.md).
+* **Network connections, next part.** WebSocket and Telnet (FluidNC) connect now (docs/connection.md).
+  Next: send a job to the controller's SD card, and a phone page to frame and start it beside the laser.
 * **Import what is still skipped:** SVG `text`, `image` and `clipPath`; DXF `TEXT`, `HATCH` and
   `DIMENSION`; DXF layers mapped to MakerLaser layers.
 * **A separate colour for overscan in the preview.** The preview cannot tell overscan from other

@@ -1,4 +1,5 @@
-//! `makerlaser-machine`: the machine layer. A real GRBL 1.1 serial controller and an offline
+//! `makerlaser-machine`: the machine layer. A real GRBL 1.1 controller (USB serial, or FluidNC
+//! over WebSocket or Telnet) and an offline
 //! simulator implement the same [`Controller`] trait, so the UI never branches on whether
 //! hardware is attached.
 
@@ -8,6 +9,7 @@ pub mod grbl;
 pub mod grbl_codes;
 pub mod job_control;
 pub mod motion;
+pub mod net;
 pub mod ports;
 pub mod simulator;
 pub mod status;
@@ -20,6 +22,7 @@ pub use job_control::{JobControl, JobEvent};
 pub use motion::{
     estimate_motion, MotionProfile, DEFAULT_JUNCTION_DEVIATION_MM, DEFAULT_RAPID_MM_MIN,
 };
+pub use net::NetProtocol;
 pub use ports::{list_available_ports, AvailablePort};
 pub use simulator::{estimate_runtime, RuntimeEstimate, Simulator};
 pub use status::{parse_status_line, GrblStatus, MachineState, Position3};
