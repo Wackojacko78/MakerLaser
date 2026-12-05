@@ -11,7 +11,8 @@ import {
   normaliseCommand,
   stepHistory,
 } from '@/lib/consoleCommand';
-import { connectPlan, connectionOf, describeConnection } from '@/lib/connectionSettings';
+import { CONNECTION_KINDS, connectPlan, connectionOf } from '@/lib/connectionSettings';
+import type { ConnectionKind } from '@/types/domain';
 import { errorMessage, formatDuration } from '@/lib/format';
 import {
   FRAME_LASER_MAX_PERCENT,
@@ -30,6 +31,11 @@ import { useProjectStore } from '@/state/projectStore';
 const JOG_STEPS = [0.1, 1, 10, 50];
 const JOG_FEED = 2000;
 const BAUDS = [115200, 250000, 57600, 38400, 9600];
+const CONSOLE_KIND_LABEL: Readonly<Record<ConnectionKind, string>> = {
+  serial: 'USB cable',
+  websocket: 'Wi-Fi (FluidNC)',
+  telnet: 'Wi-Fi (Telnet)',
+};
 
 type Tab = 'console' | 'gcode';
 
@@ -108,6 +114,27 @@ export function MachineConsole() {
   const connection = connectionOf({ connection: connectionSetting });
   const network = connection.kind !== 'serial';
   const [connecting, setConnecting] = useState(false);
+  const mutate = useProjectStore((s) => s.mutate);
+  // Same project fields the Machine window edits, so the two always agree and the choice is saved.
+  const setKind = (kind: ConnectionKind) =>
+    mutate((p) => {
+      if (kind === 'serial') {
+        delete p.machine.connection;
+        return;
+      }
+      const current = connectionOf(p.machine);
+      p.machine.connection = { kind, host: current.host, port: current.port };
+    }, 'machine-connection-kind');
+  const setHost = (host: string) =>
+    mutate((p) => {
+      const current = connectionOf(p.machine);
+      if (current.kind !== 'serial') p.machine.connection = { ...current, host };
+    }, 'machine-connection-host');
+  const setNetPort = (port: number) =>
+    mutate((p) => {
+      const current = connectionOf(p.machine);
+      if (current.kind !== 'serial') p.machine.connection = { ...current, port };
+    }, 'machine-connection-port');
   const notify = useNoticeStore((s) => s.show);
   const [tab, setTab] = useState<Tab>('console');
   const [preflight, setPreflight] = useState(false);
@@ -280,9 +307,41 @@ export function MachineConsole() {
             <input type="checkbox" checked={machine.useSimulator} disabled={machine.connected} onChange={(e) => machine.setUseSimulator(e.target.checked)} />
             Simulator
           </label>
+          <div className="row">
+            <select
+              disabled={machine.connected || machine.useSimulator}
+              value={connection.kind}
+              onChange={(e) => setKind(e.target.value as ConnectionKind)}
+              title="How MakerLaser reaches the laser (also in the Machine window)"
+            >
+              {CONNECTION_KINDS.map((k) => (
+                <option key={k} value={k}>{CONSOLE_KIND_LABEL[k]}</option>
+              ))}
+            </select>
+          </div>
           {network && !machine.useSimulator ? (
             <div className="row">
-              <small title="Change the address in the Machine window">{describeConnection(connection)}</small>
+              <input
+                value={connection.host}
+                placeholder="Laser IP, e.g. 192.168.1.50"
+                disabled={machine.connected}
+                onChange={(e) => setHost(e.target.value)}
+                style={{ flex: 1, minWidth: 0 }}
+                title="The laser's IP address or name, as shown in FluidNC"
+              />
+              <input
+                type="number"
+                min={0}
+                max={65535}
+                value={connection.port}
+                disabled={machine.connected}
+                onChange={(e) => {
+                  const n = Math.round(Number(e.target.value));
+                  if (Number.isFinite(n) && n >= 0 && n <= 65535) setNetPort(n);
+                }}
+                style={{ width: 64 }}
+                title="Port. 0 means the usual one: 81 for WebSocket, 23 for Telnet"
+              />
             </div>
           ) : (
             <div className="row">
