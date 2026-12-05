@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use makerlaser_common::machine::{ConnectionKind, ConnectionSettings};
-use makerlaser_common::{Point2, ProjectFile};
+use makerlaser_common::project::{JobOrigin, StartFrom};
+use makerlaser_common::{BoundingBox, MachineProfile, ProjectFile};
 use makerlaser_machine::{
     AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, NetProtocol, Simulator,
 };
@@ -61,7 +62,7 @@ fn is_running(state: &AppState) -> bool {
 /// The placement for Start From "Current position" or "User origin", or `None` for "Absolute".
 /// The anchor is the job origin (one of the nine points of the artwork's box) in machine
 /// coordinates, the same coordinates the previewed G-code uses.
-fn relative_placement(
+pub(crate) fn relative_placement(
     state: &AppState,
     project: &ProjectFile,
 ) -> Result<Option<Placement>, String> {
@@ -72,9 +73,31 @@ fn relative_placement(
     let extent = project.job_extent().ok_or_else(|| {
         "Nothing to place: no visible artwork is assigned to an enabled layer.".to_string()
     })?;
-    let anchor = project
-        .machine
-        .workspace_to_machine(project.settings.job_origin.anchor(&extent));
+    relative_placement_for(
+        state,
+        start_from,
+        project.settings.job_origin,
+        &extent,
+        &project.machine,
+    )
+}
+
+/// Resolves the physical placement from a job's saved settings and extent. Callers run this
+/// when Frame or Start is invoked, not when a job is prepared.
+pub(crate) fn relative_placement_for(
+    state: &AppState,
+    start_from: StartFrom,
+    job_origin: JobOrigin,
+    extent: &BoundingBox,
+    machine: &MachineProfile,
+) -> Result<Option<Placement>, String> {
+    if !start_from.is_relative() {
+        return Ok(None);
+    }
+    let anchor = machine.workspace_to_machine(job_origin.anchor(extent));
+    if !anchor.is_finite() {
+        return Err("The job anchor is not a valid position.".to_string());
+    }
     let user_origin = if start_from.uses_user_origin() {
         let stored = *state.user_origin.lock().map_err(|_| POISONED.to_string())?;
         Some(stored.ok_or_else(|| {
@@ -88,6 +111,32 @@ fn relative_placement(
         anchor: (anchor.x, anchor.y),
         user_origin,
     }))
+}
+
+/// The previewed job's rectangle in machine coordinates.
+pub(crate) fn frame_rectangle(
+    machine: &MachineProfile,
+    extent: &BoundingBox,
+) -> ((f64, f64), (f64, f64)) {
+    let a = machine.workspace_to_machine(extent.min);
+    let b = machine.workspace_to_machine(extent.max);
+    ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)))
+}
+
+/// The box desktop Machine Frame has always traced: visible objects on enabled layers only.
+fn frame_extent(project: &ProjectFile) -> Option<BoundingBox> {
+    project
+        .objects
+        .iter()
+        .filter(|o| o.visible)
+        .filter(|o| {
+            o.layer_id
+                .and_then(|id| project.find_layer(id))
+                .map(|l| l.enabled)
+                .unwrap_or(false)
+        })
+        .filter_map(|o| o.world_bounding_box())
+        .reduce(|a, b| a.union(&b))
 }
 
 /// Clears `job_running` when the job thread ends, even if it panics.
@@ -111,7 +160,16 @@ pub fn machine_connect(
     baud: u32,
     simulate: bool,
 ) -> Result<(), String> {
-    if is_running(&state) {
+    connect_machine(&state, port, baud, simulate)
+}
+
+pub(crate) fn connect_machine(
+    state: &AppState,
+    port: String,
+    baud: u32,
+    simulate: bool,
+) -> Result<(), String> {
+    if is_running(state) {
         return Err("A job is running. Stop it before reconnecting.".to_string());
     }
     // A machine set to WebSocket or Telnet connects over the network; `port` and `baud` are
@@ -166,7 +224,11 @@ pub fn machine_connect(
 
 #[tauri::command(async)]
 pub fn machine_disconnect(state: State<'_, AppState>) -> Result<(), String> {
-    if is_running(&state) {
+    disconnect_machine(&state)
+}
+
+pub(crate) fn disconnect_machine(state: &AppState) -> Result<(), String> {
+    if is_running(state) {
         return Err("A job is running. Stop it before disconnecting.".to_string());
     }
     let mut controller = state.controller()?;
@@ -273,21 +335,9 @@ pub fn machine_clear_user_origin(state: State<'_, AppState>) -> Result<(), Strin
 pub fn machine_frame(state: State<'_, AppState>, laser_percent: Option<f64>) -> Result<(), String> {
     let (min, max, feed, relative, laser_s) = {
         let project = lock(&state.project)?;
-        let extent = project
-            .objects
-            .iter()
-            .filter(|o| o.visible)
-            .filter(|o| {
-                o.layer_id
-                    .and_then(|id| project.find_layer(id))
-                    .map(|l| l.enabled)
-                    .unwrap_or(false)
-            })
-            .filter_map(|o| o.world_bounding_box())
-            .reduce(|a, b| a.union(&b))
-            .ok_or_else(|| {
-                "Nothing to frame: no visible artwork is assigned to an enabled layer.".to_string()
-            })?;
+        let extent = frame_extent(&project).ok_or_else(|| {
+            "Nothing to frame: no visible artwork is assigned to an enabled layer.".to_string()
+        })?;
         if !extent.fits_within(
             &project.machine.bed_bounds(),
             makerlaser_project::BOUNDS_TOLERANCE_MM,
@@ -297,13 +347,10 @@ pub fn machine_frame(state: State<'_, AppState>, laser_percent: Option<f64>) -> 
                     .to_string(),
             );
         }
-        let a = project.machine.workspace_to_machine(extent.min);
-        let b = project.machine.workspace_to_machine(extent.max);
-        let min = Point2::new(a.x.min(b.x), a.y.min(b.y));
-        let max = Point2::new(a.x.max(b.x), a.y.max(b.y));
+        let (min, max) = frame_rectangle(&project.machine, &extent);
         (
-            (min.x, min.y),
-            (max.x, max.y),
+            min,
+            max,
             FRAME_FEED_MM_MIN.min(project.machine.max_feed_rate_mm_min),
             relative_placement(&state, &project)?,
             laser_percent
@@ -311,15 +358,30 @@ pub fn machine_frame(state: State<'_, AppState>, laser_percent: Option<f64>) -> 
                 .transpose()?,
         )
     };
+    run_frame(&state, min, max, feed, relative, laser_s)
+}
+
+pub(crate) fn run_frame(
+    state: &AppState,
+    min: (f64, f64),
+    max: (f64, f64),
+    feed_mm_min: f64,
+    relative: Option<Placement>,
+    laser_s: Option<u32>,
+) -> Result<(), String> {
     let mut controller = state.controller()?;
     // Laser off on the bed is the controller's own frame. Everything else is a short program run
     // like a job: Start From relative to the head traces the outline around it and comes back, and
     // with the laser on it is switched on only for the trace and off again before the return move.
     // An abort or an error soft-resets the controller, which switches the laser off.
     let lines = match (relative.as_ref(), laser_s) {
-        (None, None) => return controller.frame(min, max, feed).map_err(|e| e.to_string()),
-        (Some(placement), None) => frame_program(min, max, feed, placement)?,
-        (placement, Some(s)) => laser_frame_program(min, max, feed, placement, s)?,
+        (None, None) => {
+            return controller
+                .frame(min, max, feed_mm_min)
+                .map_err(|e| e.to_string())
+        }
+        (Some(placement), None) => frame_program(min, max, feed_mm_min, placement)?,
+        (placement, Some(s)) => laser_frame_program(min, max, feed_mm_min, placement, s)?,
     };
     let control = state.job_control.clone();
     control.reset();
@@ -356,6 +418,15 @@ pub fn machine_start(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
         let relative = relative_placement(&state, &project)?;
         (job.lines.clone(), relative)
     };
+    run_job(app, &state, lines, relative)
+}
+
+pub(crate) fn run_job(
+    app: tauri::AppHandle,
+    state: &AppState,
+    lines: Vec<String>,
+    relative: Option<Placement>,
+) -> Result<(), String> {
     // Every run clears a stale G92 offset; the relative modes also place the job around the head.
     let lines = place_program(&lines, relative.as_ref())?;
 
@@ -391,7 +462,7 @@ pub fn machine_start(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
             )),
         };
         match outcome {
-            Ok(()) | Err(MachineError::Aborted) => {} // Completed / Aborted already emitted
+            Ok(()) | Err(MachineError::Aborted) => {} // Completed / Aborted emitted already
             Err(e) => {
                 // The controller was reset: a remembered machine position may no longer be valid.
                 if let Ok(mut origin) = user_origin.lock() {
@@ -466,14 +537,19 @@ pub fn machine_send(state: State<'_, AppState>, line: String) -> Result<Vec<Stri
 /// (which halts motion and switches the laser off). Works even when no job is running.
 #[tauri::command(async)]
 pub fn machine_stop(state: State<'_, AppState>) -> Result<(), String> {
+    stop_machine(&state)
+}
+
+pub(crate) fn stop_machine(state: &AppState) -> Result<(), String> {
     state.job_control.request_abort();
     state.clear_user_origin();
-    realtime(&state)?.stop().map_err(|e| e.to_string())
+    realtime(state)?.stop().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use makerlaser_common::Point2;
 
     #[test]
     fn job_events_serialise_with_a_type_tag_the_ui_can_switch_on() {
@@ -509,6 +585,84 @@ mod tests {
         );
         p.settings = serde_json::from_str(&settings).unwrap();
         p
+    }
+
+    fn square_object(name: &str, x: f64, y: f64) -> makerlaser_common::WorkspaceObject {
+        use makerlaser_common::{Path2D, WorkspaceObject};
+        let square = Path2D::new(
+            vec![
+                Point2::new(x, y),
+                Point2::new(x + 10.0, y),
+                Point2::new(x + 10.0, y + 10.0),
+                Point2::new(x, y + 10.0),
+            ],
+            true,
+        );
+        WorkspaceObject::new_vector(name, vec![square], 1)
+    }
+
+    fn frame_box(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> BoundingBox {
+        BoundingBox {
+            min: Point2::new(min_x, min_y),
+            max: Point2::new(max_x, max_y),
+        }
+    }
+
+    #[test]
+    fn machine_frame_ignores_hidden_objects() {
+        let mut project = project_with_a_square("absolute");
+        let mut hidden = square_object("hidden", 100.0, 100.0);
+        hidden.visible = false;
+        project.objects.push(hidden);
+
+        assert_eq!(
+            frame_extent(&project),
+            Some(frame_box(10.0, 20.0, 40.0, 60.0))
+        );
+    }
+
+    #[test]
+    fn machine_frame_ignores_objects_on_disabled_layers() {
+        let mut project = project_with_a_square("absolute");
+        let disabled_layer = project
+            .layers
+            .iter_mut()
+            .find(|layer| layer.kind == makerlaser_common::LayerKind::Fill)
+            .unwrap();
+        disabled_layer.enabled = false;
+        let layer_id = disabled_layer.id;
+        let mut disabled = square_object("disabled", 100.0, 100.0);
+        disabled.layer_id = Some(layer_id);
+        project.objects.push(disabled);
+
+        assert_eq!(
+            frame_extent(&project),
+            Some(frame_box(10.0, 20.0, 40.0, 60.0))
+        );
+    }
+
+    #[test]
+    fn machine_frame_ignores_unassigned_objects() {
+        let mut project = project_with_a_square("absolute");
+        project
+            .objects
+            .push(square_object("unassigned", 100.0, 100.0));
+
+        assert_eq!(
+            frame_extent(&project),
+            Some(frame_box(10.0, 20.0, 40.0, 60.0))
+        );
+    }
+
+    #[test]
+    fn machine_frame_frames_transformed_objects_in_world_coordinates() {
+        let mut project = project_with_a_square("absolute");
+        project.objects[0].transform = makerlaser_common::Transform2D::translate(5.0, -10.0);
+
+        assert_eq!(
+            frame_extent(&project),
+            Some(frame_box(15.0, 10.0, 45.0, 50.0))
+        );
     }
 
     #[test]
@@ -561,5 +715,40 @@ mod tests {
             let _g = RunningGuard(flag.clone());
         }
         assert!(!flag.load(Ordering::SeqCst));
+    }
+
+    fn prepared_state() -> AppState {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, StartFrom::CurrentPosition);
+        crate::prepared::prepare_current_job(&state).unwrap();
+        state
+    }
+
+    fn assert_still_prepared(state: &AppState) {
+        assert!(state.prepared.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn disconnect_does_not_invalidate_a_prepared_job() {
+        let state = prepared_state();
+        disconnect_machine(&state).unwrap();
+        assert_still_prepared(&state);
+    }
+
+    #[test]
+    fn reconnect_does_not_invalidate_a_prepared_job() {
+        let state = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        disconnect_machine(&state).unwrap();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        assert_still_prepared(&state);
+    }
+
+    #[test]
+    fn stop_does_not_invalidate_a_prepared_job() {
+        let state = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        stop_machine(&state).unwrap();
+        assert_still_prepared(&state);
     }
 }

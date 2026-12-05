@@ -29,9 +29,11 @@ the table below and reports any that are missing or no longer exist.
 | `raster_preview` | `assetId`, `params`, `maxDim` | PNG data URL | Dithered preview |
 | `generate_gcode` | | `GenerateResponse` | Segments, stats, safety, warnings, estimate |
 | `save_gcode` | `path` | | Last generated program |
+| `prepare_job` | | `PreparedJobManifest` | Snapshots the validated generated job for a future Send to Laser remote. Does not start, frame or transmit it |
 | `list_serial_ports` | | `{name, description}[]` | |
 | `machine_connect` | `port`, `baud`, `simulate` | | |
 | `machine_disconnect` | | | Refused during a job |
+| `machine_is_connected` | | `boolean` | |
 | `machine_status` | | `GrblStatus` | Fails fast ("busy") during a job |
 | `machine_jog` | `dx`, `dy`, `feed` | | **Screen** directions in mm; ≤ 1000 mm |
 | `machine_home` / `machine_unlock` / `machine_set_origin` | | | `$H` / `$X` / `G10 L20 P1 X0 Y0` |
@@ -62,6 +64,21 @@ the table below and reports any that are missing or no longer exist.
   estimated_seconds: number;
   estimated_travel_seconds?: number; // how much of that is the laser off (absent from older builds)
   estimate_modelled?: boolean;       // true when the estimate follows the machine's acceleration
+}
+```
+
+## `PreparedJobManifest`
+
+```ts
+{
+  id: string;                 // UUID of this prepared snapshot
+  name: string;
+  line_count: number;
+  width_mm: number;
+  height_mm: number;
+  start_from: 'absolute' | 'current_position' | 'user_origin';
+  job_origin: string;         // top_left, center, ...
+  created_at_unix_ms: number;
 }
 ```
 
