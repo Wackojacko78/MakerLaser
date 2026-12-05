@@ -34,6 +34,7 @@ export const api = {
   connect: (port: string, baud: number, simulate: boolean) =>
     invoke<void>('machine_connect', { port, baud, simulate }),
   disconnect: () => invoke<void>('machine_disconnect'),
+  isConnected: () => invoke<boolean>('machine_is_connected'),
   status: () => invoke<GrblStatus>('machine_status'),
   /** Jog in screen directions: negative `dy` moves up the screen. */
   jog: (dx: number, dy: number, feed: number) => invoke<void>('machine_jog', { dx, dy, feed }),

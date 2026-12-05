@@ -546,6 +546,10 @@ impl Link for NetLink {
         // so a frame that is half received stays intact.
         self.text.clear();
     }
+
+    fn is_open(&self) -> bool {
+        !self.closed
+    }
 }
 
 impl Drop for NetLink {
@@ -797,6 +801,72 @@ mod tests {
         (port, rx)
     }
 
+    /// Accepts the handshake, then sends a WebSocket close frame after a short delay.
+    fn spawn_websocket_closer() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while header_end(&buf).is_none() {
+                let n = s.read(&mut chunk).unwrap();
+                assert!(n > 0, "client closed during handshake");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\nSec-WebSocket-Protocol: arduino\r\n\r\n").unwrap();
+            thread::sleep(Duration::from_millis(50));
+            s.write_all(&server_frame(OP_CLOSE, &1000u16.to_be_bytes()))
+                .unwrap();
+            thread::sleep(Duration::from_millis(100));
+        });
+        port
+    }
+
+    /// Answers one status request, then sends a close frame and goes away.
+    fn spawn_websocket_server_then_close() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while header_end(&buf).is_none() {
+                let n = s.read(&mut chunk).unwrap();
+                assert!(n > 0, "client closed during handshake");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\nSec-WebSocket-Protocol: arduino\r\n\r\n").unwrap();
+            let mut decoder = FrameDecoder::default();
+            loop {
+                let n = match s.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                decoder.feed(&chunk[..n]);
+                let mut answered = false;
+                while let Some(f) = decoder.next_frame().unwrap() {
+                    if matches!(f.opcode, OP_TEXT | OP_BINARY)
+                        && String::from_utf8_lossy(&f.payload).contains('?')
+                    {
+                        s.write_all(&server_frame(OP_TEXT, b"<Idle|MPos:0,0,0>\r\n"))
+                            .unwrap();
+                        answered = true;
+                    }
+                }
+                if answered {
+                    break;
+                }
+            }
+            s.write_all(&server_frame(OP_CLOSE, &1000u16.to_be_bytes()))
+                .unwrap();
+            thread::sleep(Duration::from_millis(200));
+        });
+        port
+    }
+
     fn exercise(protocol: NetProtocol, port: u16) {
         let mut grbl = GrblController::new();
         grbl.connect_network(protocol, "127.0.0.1", port).unwrap();
@@ -861,6 +931,78 @@ mod tests {
     }
 
     #[test]
+    fn a_healthy_network_link_reports_connected() {
+        let (port, rx) = spawn_telnet_server();
+        let mut grbl = GrblController::new();
+        grbl.connect_network(NetProtocol::Telnet, "127.0.0.1", port)
+            .unwrap();
+        assert!(grbl.is_connected());
+        grbl.disconnect().unwrap();
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_network_link_reports_closed_after_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            drop(s);
+        });
+
+        let mut link = NetLink::connect(NetProtocol::Telnet, "127.0.0.1", port).unwrap();
+        assert!(link.is_open());
+        let err = link.read_line().unwrap_err();
+        assert!(matches!(err, MachineError::Disconnected));
+        assert!(!link.is_open());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_websocket_close_frame_reports_the_link_closed() {
+        let port = spawn_websocket_closer();
+        let mut link = NetLink::connect(NetProtocol::WebSocket, "127.0.0.1", port).unwrap();
+        assert!(link.is_open());
+        let err = loop {
+            match link.read_line() {
+                Ok(_) => continue,
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(err, MachineError::Disconnected));
+        assert!(!link.is_open());
+    }
+
+    #[test]
+    fn a_closed_network_link_does_not_block_a_later_connection() {
+        let first = spawn_websocket_server_then_close();
+        let mut grbl = GrblController::new();
+        grbl.connect_network(NetProtocol::WebSocket, "127.0.0.1", first)
+            .unwrap();
+
+        // Reading forces the pending close frame to be seen.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while grbl.is_connected() && Instant::now() < deadline {
+            let _ = grbl.query_status();
+        }
+        assert!(
+            !grbl.is_connected(),
+            "a closed link must report disconnected"
+        );
+
+        let (second, rx) = spawn_websocket_server();
+        grbl.connect_network(NetProtocol::WebSocket, "127.0.0.1", second)
+            .unwrap();
+        assert!(grbl.is_connected(), "a new link must replace the stale one");
+        assert_eq!(
+            grbl.query_status().unwrap().state,
+            crate::status::MachineState::Idle
+        );
+        grbl.disconnect().unwrap();
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+    }
+
+    #[test]
     fn nothing_listening_gives_a_plain_message() {
         // Bind then drop to find a port that is (almost certainly) closed.
         let port = TcpListener::bind("127.0.0.1:0")
@@ -904,6 +1046,7 @@ mod tests {
             outcome.to_string().contains("stopped answering"),
             "{outcome}"
         );
+        assert!(!link.is_open(), "a lost link must report closed");
         assert!(start.elapsed() >= PROBE_AFTER + LOST_AFTER - Duration::from_secs(1));
     }
 }
