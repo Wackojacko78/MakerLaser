@@ -66,6 +66,10 @@ fn motion_profile(
 
 #[tauri::command(async)]
 pub fn generate_gcode(state: State<'_, AppState>) -> Result<GenerateResponse, String> {
+    generate_current_job(&state)
+}
+
+pub(crate) fn generate_current_job(state: &AppState) -> Result<GenerateResponse, String> {
     let project = lock(&state.project)?.clone();
     let job = {
         let assets = lock(&state.assets)?;
@@ -110,6 +114,7 @@ pub fn generate_gcode(state: State<'_, AppState>) -> Result<GenerateResponse, St
         safety: job.safety.clone(),
         fingerprint: fingerprint(&project),
     });
+    state.clear_prepared();
 
     Ok(GenerateResponse {
         gcode_preview,
@@ -169,5 +174,17 @@ mod tests {
         assert!(set.is_modelled());
         // The TTS-55 Pro preset knows its speeds.
         assert!(motion_profile(&MachineProfile::tts55_pro()).is_modelled());
+    }
+
+    #[test]
+    fn generating_a_replacement_job_invalidates_the_prepared_snapshot() {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, makerlaser_common::project::StartFrom::Absolute);
+        crate::prepared::prepare_current_job(&state).unwrap();
+        assert!(state.prepared.lock().unwrap().is_some());
+
+        generate_current_job(&state).unwrap();
+
+        assert!(state.prepared.lock().unwrap().is_none());
     }
 }

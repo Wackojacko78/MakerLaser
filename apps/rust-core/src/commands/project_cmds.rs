@@ -39,11 +39,16 @@ fn with_mlp_extension(path: &str) -> PathBuf {
 
 #[tauri::command(async)]
 pub fn new_project(state: State<'_, AppState>) -> Result<ProjectFile, String> {
+    new_project_in_state(&state)
+}
+
+pub(crate) fn new_project_in_state(state: &AppState) -> Result<ProjectFile, String> {
     let project = default_project();
     *lock(&state.project)? = project.clone();
     lock(&state.assets)?.clear();
     *lock(&state.project_path)? = None;
     *lock(&state.generated)? = None;
+    state.clear_prepared();
     Ok(project)
 }
 
@@ -84,12 +89,17 @@ pub fn save_project(state: State<'_, AppState>) -> Result<String, String> {
 
 #[tauri::command(async)]
 pub fn open_project(state: State<'_, AppState>, path: String) -> Result<ProjectFile, String> {
+    open_project_in_state(&state, path)
+}
+
+pub(crate) fn open_project_in_state(state: &AppState, path: String) -> Result<ProjectFile, String> {
     let path = PathBuf::from(path);
     let (project, assets) = makerlaser_project::load_project(&path).map_err(|e| e.to_string())?;
     *lock(&state.project)? = project.clone();
     *lock(&state.assets)? = assets;
     *lock(&state.project_path)? = Some(path);
     *lock(&state.generated)? = None;
+    state.clear_prepared();
     Ok(project)
 }
 
@@ -192,5 +202,33 @@ mod tests {
             with_mlp_extension("/tmp/job.mlp"),
             PathBuf::from("/tmp/job.mlp")
         );
+    }
+
+    fn prepared_state() -> AppState {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, makerlaser_common::project::StartFrom::Absolute);
+        crate::prepared::prepare_current_job(&state).unwrap();
+        state
+    }
+
+    #[test]
+    fn a_new_project_invalidates_the_prepared_snapshot() {
+        let state = prepared_state();
+        new_project_in_state(&state).unwrap();
+        assert!(state.prepared.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn opening_another_project_invalidates_the_prepared_snapshot() {
+        let state = prepared_state();
+        let project = state.project.lock().unwrap().clone();
+        let path = std::env::temp_dir().join(format!("makerlaser-prepared-{}.mlp", Uuid::new_v4()));
+        let assets = std::collections::HashMap::new();
+        makerlaser_project::save_project(&path, &project, &assets).unwrap();
+
+        open_project_in_state(&state, path.display().to_string()).unwrap();
+
+        assert!(state.prepared.lock().unwrap().is_none());
+        let _ = std::fs::remove_file(path);
     }
 }

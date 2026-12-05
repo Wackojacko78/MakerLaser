@@ -7,6 +7,7 @@
 mod commands;
 mod console;
 mod placement;
+mod prepared;
 mod state;
 
 use commands::{
@@ -32,6 +33,7 @@ fn main() {
             import_cmds::import_artwork,
             gcode_cmds::generate_gcode,
             gcode_cmds::save_gcode,
+            prepared::prepare_job,
             machine_cmds::list_serial_ports,
             machine_cmds::machine_connect,
             machine_cmds::machine_disconnect,

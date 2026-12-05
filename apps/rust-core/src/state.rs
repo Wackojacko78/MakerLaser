@@ -9,10 +9,14 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
+#[cfg(test)]
+use makerlaser_common::project::{JobOrigin, StartFrom};
 use makerlaser_common::{MachineProfile, ProjectFile};
 use makerlaser_machine::{Controller, JobControl, RealtimeControl, Simulator};
 use makerlaser_project::SafetyReport;
 use uuid::Uuid;
+
+use crate::prepared::PreparedJob;
 
 pub const POISONED: &str =
     "An internal lock was poisoned by an earlier error. Please save your work and restart MakerLaser.";
@@ -33,6 +37,7 @@ pub struct AppState {
     pub job_control: JobControl,
     pub job_running: Arc<AtomicBool>,
     pub generated: Mutex<Option<GeneratedJob>>,
+    pub prepared: Mutex<Option<PreparedJob>>,
     pub project_path: Mutex<Option<PathBuf>>,
     /// Machine position (`MPos`) of the User origin for Start From. Only valid until the
     /// controller is reset or reconnected, so it is never saved with the project.
@@ -50,6 +55,7 @@ impl Default for AppState {
             job_control: JobControl::new(),
             job_running: Arc::new(AtomicBool::new(false)),
             generated: Mutex::new(None),
+            prepared: Mutex::new(None),
             project_path: Mutex::new(None),
             user_origin: Arc::new(Mutex::new(None)),
         }
@@ -74,6 +80,14 @@ impl AppState {
         }
     }
 
+    /// Forgets the prepared remote snapshot. New/open projects and a replacement generated
+    /// job invalidate it; connection changes, Stop, Frame and job execution do not.
+    pub fn clear_prepared(&self) {
+        if let Ok(mut prepared) = self.prepared.lock() {
+            *prepared = None;
+        }
+    }
+
     /// Locks the controller without blocking: while a job is streaming the job thread
     /// holds it, and a jog/home/frame request must fail fast rather than freeze or queue.
     pub fn controller(&self) -> Result<MutexGuard<'_, Box<dyn Controller>>, String> {
@@ -94,6 +108,49 @@ pub fn fingerprint(project: &ProjectFile) -> u64 {
         .unwrap_or_default()
         .hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_job(state: &AppState, start_from: StartFrom) -> ProjectFile {
+    use makerlaser_common::{LayerKind, Path2D, WorkspaceObject};
+
+    let mut project = default_project();
+    let layer = project
+        .layers
+        .iter()
+        .find(|l| l.kind == LayerKind::Cut)
+        .unwrap()
+        .id;
+    let square = Path2D::new(
+        vec![
+            makerlaser_common::Point2::new(10.0, 20.0),
+            makerlaser_common::Point2::new(40.0, 20.0),
+            makerlaser_common::Point2::new(40.0, 60.0),
+            makerlaser_common::Point2::new(10.0, 60.0),
+        ],
+        true,
+    );
+    let mut object = WorkspaceObject::new_vector("sq", vec![square], 0);
+    object.layer_id = Some(layer);
+    project.objects.push(object);
+    project.settings.start_from = start_from;
+    project.settings.job_origin = JobOrigin::Center;
+
+    *state.project.lock().unwrap() = project.clone();
+    *state.generated.lock().unwrap() = Some(GeneratedJob {
+        lines: vec![
+            "G21".to_string(),
+            "G90".to_string(),
+            "M5".to_string(),
+            "G0 X10 Y20".to_string(),
+            "M4 S100".to_string(),
+            "M5".to_string(),
+            "M2".to_string(),
+        ],
+        safety: SafetyReport::default(),
+        fingerprint: fingerprint(&project),
+    });
+    project
 }
 
 #[cfg(test)]
