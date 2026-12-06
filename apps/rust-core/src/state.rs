@@ -29,6 +29,17 @@ pub struct GeneratedJob {
     pub fingerprint: u64,
 }
 
+/// The access token for the local Send to Laser API and the prepared job it belongs to.
+///
+/// The token outlives `prepared` so Stop and Status still work after a project change. It is
+/// rotated only when preparation succeeds, and the id prevents an old request that raced a
+/// replacement from controlling the new job.
+#[derive(Debug, Clone)]
+pub struct SendSession {
+    pub token: String,
+    pub prepared_id: Uuid,
+}
+
 pub struct AppState {
     pub project: Mutex<ProjectFile>,
     pub assets: Mutex<HashMap<Uuid, Vec<u8>>>,
@@ -38,6 +49,7 @@ pub struct AppState {
     pub job_running: Arc<AtomicBool>,
     pub generated: Mutex<Option<GeneratedJob>>,
     pub prepared: Mutex<Option<PreparedJob>>,
+    pub send_session: Mutex<Option<SendSession>>,
     pub project_path: Mutex<Option<PathBuf>>,
     /// Machine position (`MPos`) of the User origin for Start From. Only valid until the
     /// controller is reset or reconnected, so it is never saved with the project.
@@ -56,6 +68,7 @@ impl Default for AppState {
             job_running: Arc::new(AtomicBool::new(false)),
             generated: Mutex::new(None),
             prepared: Mutex::new(None),
+            send_session: Mutex::new(None),
             project_path: Mutex::new(None),
             user_origin: Arc::new(Mutex::new(None)),
         }
@@ -81,7 +94,8 @@ impl AppState {
     }
 
     /// Forgets the prepared remote snapshot. New/open projects and a replacement generated
-    /// job invalidate it; connection changes, Stop, Frame and job execution do not.
+    /// job invalidate it; connection changes, Stop, Frame and job execution do not. The Send
+    /// to Laser token is deliberately kept so Stop and Status still work.
     pub fn clear_prepared(&self) {
         if let Ok(mut prepared) = self.prepared.lock() {
             *prepared = None;
@@ -99,6 +113,12 @@ impl AppState {
             Err(TryLockError::Poisoned(_)) => Err(POISONED.to_string()),
         }
     }
+}
+
+/// A fresh Send to Laser token. Two UUIDv4 values provide about 244 random bits, well above
+/// the 128-bit minimum, without adding a cryptography dependency.
+pub(crate) fn new_send_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 /// A fingerprint of everything that influences generated G-code.

@@ -1,6 +1,29 @@
 # MakerLaser: where we are up to
 
-## LATEST (2026-12-05): this section wins over everything below it
+## LATEST (2026-12-06): Send to Laser prepared job and local API
+
+- Branch `send-to-laser-api`, based on `main` at a8a061e (the prepared job core is already merged).
+- **Prepared job core (merged):** `prepare_job` snapshots the validated Rust-side generated job, the
+  project fingerprint, the beds/extent and the Start From / Job Origin settings. It never freezes
+  physical placement; Current position and User origin are resolved when Frame or Start runs. New/open
+  projects and a replacement generated job invalidate it; connecting, disconnecting, Stop and running
+  a job do not.
+- **Local HTTP API (this branch):** a LAN-only, token-authenticated server on fixed port 39271 with
+  `GET /api/job`, `GET /api/status` and `POST /api/jog`, `/api/frame`, `/api/start`, `/api/stop`. It
+  exposes only the prepared snapshot (no G-code, files or arbitrary commands), refuses public peers,
+  caps bodies at 16 KiB, never queues Status behind a running job, and keeps Stop/Status usable after
+  the prepared job was cleared. Token rotates on every successful `prepare_job`; it is never logged
+  or returned by the API. The future phone page will be served by MakerLaser on the same local origin,
+  so no cross-origin access (CORS) is enabled; the token is still required.
+- The desktop UI does **not** call `prepare_job` yet and nothing exposes the token, so the API is not
+  reachable from the app or a phone yet. That pairing/QR step and the phone page are still to build.
+- Checks run on 2026-12-06: `cargo test --workspace` (all targets), `cargo fmt --all --check`,
+  `node scripts/check-docs.mjs` (0 errors, 1 older warning) and `npm run ui:typecheck`. Not tried on
+  the real laser and no real browser-to-API test yet.
+- Next, in order: expose pairing information and a QR in the desktop, serve the phone page from the
+  same MakerLaser HTTP origin, then test the whole path over Wi-Fi on the TTS-55 Pro before merging.
+
+## 2026-12-05: this section wins over everything below it
 
 - Main was at 19f0044 when this work started. Everything planned up to and including bitmap trace, node editing
   and image engraving stage 2 is merged. The version is still 0.1.0; hardware tests for 0.2.0 are still Lee's job.

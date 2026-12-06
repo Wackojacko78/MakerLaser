@@ -76,11 +76,84 @@ the table below and reports any that are missing or no longer exist.
   line_count: number;
   width_mm: number;
   height_mm: number;
+  bounds: { min: { x: number; y: number }; max: { x: number; y: number } };
   start_from: 'absolute' | 'current_position' | 'user_origin';
   job_origin: string;         // top_left, center, ...
   created_at_unix_ms: number;
 }
 ```
+
+## Send to Laser HTTP API
+
+MakerLaser Desktop runs a LAN-only HTTP API on the fixed port **39271**. It exposes only the
+current prepared job: it cannot run arbitrary G-code, read files or control the desktop. The
+server accepts requests only from loopback and private/link-local addresses; public addresses
+are refused with `403`.
+
+The token is created when `prepare_job` succeeds and lives in the backend. It is never logged or
+returned in an API response; the future phone pairing/QR step supplies it to the browser. A new
+successful preparation rotates the token and immediately invalidates the old one. Stopping,
+disconnecting or reconnecting the machine does not rotate it.
+
+Base URL: `http://<desktop-lan-address>:39271`. Every route requires one of:
+
+```http
+Authorization: Bearer <token>
+X-MakerLaser-Token: <token>
+```
+
+Request bodies must be at most 16 KiB. JSON bodies must be `application/json` and contain only the
+documented fields. All responses are JSON and carry `Cache-Control: no-store`.
+
+The future phone page will be served by MakerLaser itself on this same local origin (same
+scheme, host and port), so the API deliberately has no CORS support. Responses carry no
+`Access-Control-Allow-Origin` header, `OPTIONS` is not an allowed method, and a page on another
+origin cannot read the API's responses. Same-origin does not replace authentication: every route
+still requires the token.
+
+| Method | Route | Body | Purpose |
+|---|---|---|---|
+| `GET` | `/api/job` | none | The prepared job manifest and live capability flags |
+| `GET` | `/api/status` | none | Connection, busy and machine status; never queues behind a running job |
+| `POST` | `/api/jog` | `{ "dx": number, "dy": number, "feed": number }` | Jogs in screen directions with the prepared machine profile; absolute dx/dy at most 1000 mm, feed above zero and clamped to the machine maximum |
+| `POST` | `/api/frame` | none | Traces the prepared job's extent |
+| `POST` | `/api/start` | none | Starts the prepared job |
+| `POST` | `/api/stop` | none | Stops or aborts the current job; works even after the prepared job was cleared |
+
+`GET /api/job` returns:
+
+```ts
+{
+  job: PreparedJobManifest,   // no G-code, paths or token
+  connected: boolean;
+  busy: boolean;
+  job_running: boolean;
+  can_frame: boolean;
+  can_jog: boolean;
+  can_start: boolean;
+}
+```
+
+`GET /api/status` returns `{ connected, busy, job_running, machine }`; `machine` is the usual
+`GrblStatus` or `null` while the controller is busy.
+
+Successful actions return `{ "ok": true }`. Errors have the shape:
+
+```json
+{ "error": { "code": "no_prepared_job", "message": "Prepare a job on the desktop first." } }
+```
+
+Codes:
+- `400` `bad_request`, `invalid_jog`
+- `401` `unauthorized`
+- `403` `forbidden`
+- `409` `no_prepared_job`, `not_frameable`, `not_startable`, `busy`, `machine_disconnected`,
+  `machine_error`
+- `413` `payload_too_large`
+- `500` `internal`
+
+`404` and `405` are plain route/method errors. Start and Frame always use the prepared snapshot
+and the current User origin; editing the project afterwards cannot change the job that runs.
 
 ## Events
 
