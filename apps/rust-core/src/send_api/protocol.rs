@@ -106,28 +106,6 @@ impl ApiResponse {
         response
     }
 
-    /// A browser preflight. It carries no body and is deliberately unauthenticated: browsers
-    /// never send the real request's `Authorization` header on the preflight itself.
-    pub(crate) fn preflight() -> Self {
-        let mut response = ApiResponse {
-            status: 204,
-            body: Vec::new(),
-            headers: standard_headers(),
-        };
-        response.headers.extend([
-            (
-                "Access-Control-Allow-Methods".to_string(),
-                ALLOWED_METHODS.to_string(),
-            ),
-            (
-                "Access-Control-Allow-Headers".to_string(),
-                ALLOWED_HEADERS.to_string(),
-            ),
-            ("Access-Control-Max-Age".to_string(), "600".to_string()),
-        ]);
-        response
-    }
-
     #[cfg(test)]
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -137,21 +115,16 @@ impl ApiResponse {
     }
 }
 
-const ALLOWED_METHODS: &str = "GET, POST, OPTIONS";
-const ALLOWED_HEADERS: &str = "Authorization, Content-Type, X-MakerLaser-Token";
-
 fn json_content_type() -> String {
     "application/json; charset=utf-8".to_string()
 }
 
-/// The token is the security boundary, not the origin: any page may make the request, but a
-/// page without the paired token only learns that the API is there. `*` keeps the phone page
-/// working whether it is served by FluidNC, a file or the desktop.
+/// The future phone page is served by MakerLaser on this same origin, so no CORS headers are
+/// sent. The token is still the only thing that authorises a request.
 fn standard_headers() -> Vec<(String, String)> {
     vec![
         ("Content-Type".to_string(), json_content_type()),
         ("Cache-Control".to_string(), "no-store".to_string()),
         ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
-        ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
     ]
 }

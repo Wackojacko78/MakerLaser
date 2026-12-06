@@ -103,13 +103,13 @@ X-MakerLaser-Token: <token>
 ```
 
 Request bodies must be at most 16 KiB. JSON bodies must be `application/json` and contain only the
-documented fields. All non-preflight responses are JSON and carry `Cache-Control: no-store`.
+documented fields. All responses are JSON and carry `Cache-Control: no-store`.
 
-The API is callable from a browser page on another origin (the phone page is served by FluidNC or
-from a file, not by the desktop). Responses carry `Access-Control-Allow-Origin: *`, and an
-unauthenticated `OPTIONS` preflight is answered for every route with the allowed methods and the
-`Authorization`, `Content-Type` and `X-MakerLaser-Token` headers. The token, not the origin, is the
-security boundary: a page without the paired token can only learn that the API exists.
+The future phone page will be served by MakerLaser itself on this same local origin (same
+scheme, host and port), so the API deliberately has no CORS support. Responses carry no
+`Access-Control-Allow-Origin` header, `OPTIONS` is not an allowed method, and a page on another
+origin cannot read the API's responses. Same-origin does not replace authentication: every route
+still requires the token.
 
 | Method | Route | Body | Purpose |
 |---|---|---|---|

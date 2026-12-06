@@ -13,14 +13,15 @@
   exposes only the prepared snapshot (no G-code, files or arbitrary commands), refuses public peers,
   caps bodies at 16 KiB, never queues Status behind a running job, and keeps Stop/Status usable after
   the prepared job was cleared. Token rotates on every successful `prepare_job`; it is never logged
-  or returned by the API. Cross-origin preflight is supported for the future phone page.
+  or returned by the API. The future phone page will be served by MakerLaser on the same local origin,
+  so no cross-origin access (CORS) is enabled; the token is still required.
 - The desktop UI does **not** call `prepare_job` yet and nothing exposes the token, so the API is not
   reachable from the app or a phone yet. That pairing/QR step and the phone page are still to build.
 - Checks run on 2026-12-06: `cargo test --workspace` (all targets), `cargo fmt --all --check`,
   `node scripts/check-docs.mjs` (0 errors, 1 older warning) and `npm run ui:typecheck`. Not tried on
   the real laser and no real browser-to-API test yet.
-- Next, in order: expose pairing information and a QR in the desktop, add the phone page, then test
-  the whole path over Wi-Fi on the TTS-55 Pro before merging.
+- Next, in order: expose pairing information and a QR in the desktop, serve the phone page from the
+  same MakerLaser HTTP origin, then test the whole path over Wi-Fi on the TTS-55 Pro before merging.
 
 ## 2026-12-05: this section wins over everything below it
 

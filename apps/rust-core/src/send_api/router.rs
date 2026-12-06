@@ -46,13 +46,6 @@ pub(crate) fn handle_request(
     }
 
     let path = request.url.split('?').next().unwrap_or(request.url);
-    if request.method.eq_ignore_ascii_case("OPTIONS") {
-        return if allowed_method(path).is_some() {
-            ApiResponse::preflight()
-        } else {
-            ApiResponse::error(404, "not_found", "No such Send to Laser endpoint.")
-        };
-    }
     let route = match route_for(request.method, path) {
         Ok(route) => route,
         Err(response) => return response,
@@ -477,43 +470,48 @@ mod tests {
         assert_eq!(response.status, 403);
     }
 
-    #[test]
-    fn browser_preflight_is_allowed_without_a_token() {
-        let (state, _token) = prepared_state();
+    fn has_cors_header(response: &ApiResponse) -> bool {
+        response
+            .headers
+            .iter()
+            .any(|(name, _)| name.to_ascii_lowercase().starts_with("access-control-"))
+    }
 
-        for path in [
-            "/api/job",
-            "/api/status",
-            "/api/jog",
-            "/api/frame",
-            "/api/start",
-            "/api/stop",
+    #[test]
+    fn cross_origin_browser_access_is_not_enabled() {
+        let (state, token) = prepared_state();
+
+        // A page on another origin must not be able to read a successful or failed response.
+        for response in [
+            call(&state, "GET", "/api/job", Some(&token), None, b""),
+            call(&state, "GET", "/api/job", None, None, b""),
+            call(&state, "POST", "/api/job", Some(&token), None, b""),
         ] {
-            let response = call(&state, "OPTIONS", path, None, Some("application/json"), b"");
-            assert_eq!(response.status, 204, "{path}");
-            assert_eq!(
-                response.header("Access-Control-Allow-Origin"),
-                Some("*"),
-                "{path}"
-            );
-            let methods = response
-                .header("Access-Control-Allow-Methods")
-                .expect("allow methods");
             assert!(
-                methods.contains("GET") && methods.contains("POST"),
-                "{methods}"
+                !has_cors_header(&response),
+                "unexpected CORS header: {:?}",
+                response.headers
             );
-            let headers = response
-                .header("Access-Control-Allow-Headers")
-                .expect("allow headers");
-            for expected in ["Authorization", "Content-Type", "X-MakerLaser-Token"] {
-                assert!(headers.contains(expected), "{headers}");
-            }
         }
+
+        // A browser preflight is just an unsupported method: no OPTIONS handler, no CORS grant.
+        let preflight = call(
+            &state,
+            "OPTIONS",
+            "/api/job",
+            None,
+            Some("application/json"),
+            b"",
+        );
+        assert_eq!(preflight.status, 405);
+        assert_eq!(preflight.header("Allow"), Some("GET"));
+        assert!(!has_cors_header(&preflight));
 
         let unknown = call(&state, "OPTIONS", "/api/nope", None, None, b"");
         assert_eq!(unknown.status, 404);
+        assert!(!has_cors_header(&unknown));
 
+        // LAN filtering still applies before the method check.
         let public = call_from(
             &state,
             "OPTIONS",
@@ -524,22 +522,20 @@ mod tests {
             "8.8.8.8".parse().unwrap(),
         );
         assert_eq!(public.status, 403);
+        assert!(!has_cors_header(&public));
     }
 
     #[test]
-    fn normal_responses_carry_the_cors_header_so_a_browser_can_read_them() {
+    fn authentication_is_still_required_without_cors() {
         let (state, token) = prepared_state();
 
-        let response = call(&state, "GET", "/api/job", Some(&token), None, b"");
-        assert_eq!(response.status, 200);
-        assert_eq!(response.header("Access-Control-Allow-Origin"), Some("*"));
+        let missing = call(&state, "GET", "/api/job", None, None, b"");
+        assert_eq!(missing.status, 401);
+        assert!(!has_cors_header(&missing));
 
-        let unauthorized = call(&state, "GET", "/api/job", None, None, b"");
-        assert_eq!(unauthorized.status, 401);
-        assert_eq!(
-            unauthorized.header("Access-Control-Allow-Origin"),
-            Some("*")
-        );
+        let accepted = call(&state, "GET", "/api/job", Some(&token), None, b"");
+        assert_eq!(accepted.status, 200);
+        assert!(!has_cors_header(&accepted));
     }
 
     #[test]
