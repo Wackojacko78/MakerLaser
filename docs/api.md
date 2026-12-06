@@ -29,7 +29,8 @@ the table below and reports any that are missing or no longer exist.
 | `raster_preview` | `assetId`, `params`, `maxDim` | PNG data URL | Dithered preview |
 | `generate_gcode` | | `GenerateResponse` | Segments, stats, safety, warnings, estimate |
 | `save_gcode` | `path` | | Last generated program |
-| `prepare_job` | | `PreparedJobManifest` | Snapshots the validated generated job for a future Send to Laser remote. Does not start, frame or transmit it |
+| `prepare_job` | | `PreparedJobManifest` | Snapshots the validated generated job for Send to Laser. Does not start, frame or transmit it |
+| `send_pairing` | | `SendPairing` | Desktop pairing information: the current token, port 39271 and conservative private LAN address candidates. Tauri-only; never exposed by the HTTP API |
 | `list_serial_ports` | | `{name, description}[]` | |
 | `machine_connect` | `port`, `baud`, `simulate` | | |
 | `machine_disconnect` | | | Refused during a job |
@@ -83,6 +84,19 @@ the table below and reports any that are missing or no longer exist.
 }
 ```
 
+## `SendPairing`
+
+```ts
+{
+  token: string;             // current Send to Laser token; never returned by the HTTP API
+  port: number;              // 39271
+  addresses: { ip: string; name: string }[];
+}
+```
+
+The desktop pairing dialog uses this to build the QR URL. It offers a candidate list; the user
+must choose when more than one plausible private LAN address remains.
+
 ## Send to Laser HTTP API
 
 MakerLaser Desktop runs a LAN-only HTTP API on the fixed port **39271**. It exposes only the
@@ -91,9 +105,10 @@ server accepts requests only from loopback and private/link-local addresses; pub
 are refused with `403`.
 
 The token is created when `prepare_job` succeeds and lives in the backend. It is never logged or
-returned in an API response; the future phone pairing/QR step supplies it to the browser. A new
-successful preparation rotates the token and immediately invalidates the old one. Stopping,
-disconnecting or reconnecting the machine does not rotate it.
+returned in an HTTP API response. The desktop-only `send_pairing` Tauri command gives it to the
+pairing dialog, which puts it in the fragment of the phone URL and QR code. A new successful
+preparation rotates the token and immediately invalidates the old one. Stopping, disconnecting or
+reconnecting the machine does not rotate it.
 
 Base URL: `http://<desktop-lan-address>:39271`. Every route requires one of:
 
@@ -105,11 +120,40 @@ X-MakerLaser-Token: <token>
 Request bodies must be at most 16 KiB. JSON bodies must be `application/json` and contain only the
 documented fields. All responses are JSON and carry `Cache-Control: no-store`.
 
-The future phone page will be served by MakerLaser itself on this same local origin (same
-scheme, host and port), so the API deliberately has no CORS support. Responses carry no
+The phone page is served by MakerLaser itself on this same local origin (same scheme, host and
+port), so the API deliberately has no CORS support. Responses carry no
 `Access-Control-Allow-Origin` header, `OPTIONS` is not an allowed method, and a page on another
 origin cannot read the API's responses. Same-origin does not replace authentication: every route
 still requires the token.
+
+### Phone page
+
+The Phase 3 phone remote is served by the same HTTP server, so it uses the same origin as the API:
+
+| Method | Route | Authentication | Purpose |
+|---|---|---|---|
+| `GET` | `/` or `/index.html` | none | The embedded phone remote page |
+| `GET` | `/remote.css` | none | The embedded stylesheet |
+| `GET` | `/remote.js` | none | The embedded browser script |
+
+These fixed assets are compiled into MakerLaser and work without internet access. They contain no
+external scripts, styles, fonts or images. Only these exact `GET` paths are public; unknown paths
+still return `404` and API methods still go through the token check.
+
+The pairing dialog builds `http://<selected-private-lan-ip>:39271/#token=<token>`. The token is in
+the URL fragment, which browsers do not send in the HTTP request line. The page reads it from
+`location.hash`, keeps it in memory/session storage, sends it as `Authorization: Bearer <token>`,
+and immediately clears it from the visible URL with `history.replaceState`. It never logs the
+token or puts it in an API response, error message or HTML comment.
+
+Static assets return `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`
+and a strict `Content-Security-Policy` that permits only same-origin scripts, styles and
+connections and forbids framing. The page polls `GET /api/status` about once per second without
+overlapping requests, pauses while hidden, and disables jog/frame/start when the machine is busy,
+running, disconnected or the session has expired. Stop remains available while a job is running.
+A `401` after a replacement `prepare_job` shows the new-QR-code message and stops control attempts.
+
 
 | Method | Route | Body | Purpose |
 |---|---|---|---|

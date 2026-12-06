@@ -11,7 +11,8 @@ use super::auth::is_lan_peer;
 use super::protocol::{ApiRequest, ApiResponse, MAX_BODY_BYTES};
 use super::router::handle_request;
 
-/// The API uses a fixed port so the future QR code can point at a stable address.
+/// The API uses a fixed port so the QR code can point at a stable address.
+pub(crate) const SEND_API_PORT: u16 = 39271;
 pub(crate) const SEND_API_ADDR: &str = "0.0.0.0:39271";
 
 pub(crate) struct ApiServer {
@@ -128,5 +129,15 @@ fn respond(request: Request, response: ApiResponse) {
     }
     if let Err(error) = request.respond(tiny) {
         log::warn!("Send to Laser response could not be sent: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fixed_port_matches_the_bind_address() {
+        assert_eq!(SEND_API_ADDR, format!("0.0.0.0:{SEND_API_PORT}"));
     }
 }

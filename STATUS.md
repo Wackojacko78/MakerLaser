@@ -1,27 +1,43 @@
 # MakerLaser: where we are up to
 
-## LATEST (2026-12-06): Send to Laser prepared job and local API
+## LATEST (2026-12-06): Send to Laser phone remote and desktop pairing
 
-- Branch `send-to-laser-api`, based on `main` at a8a061e (the prepared job core is already merged).
+- Branch `fluidnc-discovery`, after merging the prepared-job core and the Phase 2 local API.
 - **Prepared job core (merged):** `prepare_job` snapshots the validated Rust-side generated job, the
-  project fingerprint, the beds/extent and the Start From / Job Origin settings. It never freezes
+  project fingerprint, the bed/extent and the Start From / Job Origin settings. It never freezes
   physical placement; Current position and User origin are resolved when Frame or Start runs. New/open
   projects and a replacement generated job invalidate it; connecting, disconnecting, Stop and running
   a job do not.
-- **Local HTTP API (this branch):** a LAN-only, token-authenticated server on fixed port 39271 with
+- **Local HTTP API (merged):** a LAN-only, token-authenticated server on fixed port 39271 with
   `GET /api/job`, `GET /api/status` and `POST /api/jog`, `/api/frame`, `/api/start`, `/api/stop`. It
   exposes only the prepared snapshot (no G-code, files or arbitrary commands), refuses public peers,
   caps bodies at 16 KiB, never queues Status behind a running job, and keeps Stop/Status usable after
   the prepared job was cleared. Token rotates on every successful `prepare_job`; it is never logged
-  or returned by the API. The future phone page will be served by MakerLaser on the same local origin,
-  so no cross-origin access (CORS) is enabled; the token is still required.
-- The desktop UI does **not** call `prepare_job` yet and nothing exposes the token, so the API is not
-  reachable from the app or a phone yet. That pairing/QR step and the phone page are still to build.
-- Checks run on 2026-12-06: `cargo test --workspace` (all targets), `cargo fmt --all --check`,
-  `node scripts/check-docs.mjs` (0 errors, 1 older warning) and `npm run ui:typecheck`. Not tried on
-  the real laser and no real browser-to-API test yet.
-- Next, in order: expose pairing information and a QR in the desktop, serve the phone page from the
-  same MakerLaser HTTP origin, then test the whole path over Wi-Fi on the TTS-55 Pro before merging.
+  or returned by the API. There is no CORS support.
+- **Phase 3 (this work):** the toolbar has a Send to Laser action, enabled only for a fresh generated
+  result that has passed the Rust safety checks. It calls the existing `prepare_job`, then asks the
+  new Tauri-only `send_pairing` command for the token and conservative private LAN address
+  candidates. The pairing dialog shows the job name and size, the manual URL, a locally generated QR
+  code and a ready indication. Multiple plausible addresses require the user to choose one; localhost,
+  public addresses and identifiable virtual/VPN/container adapters are not offered.
+- The phone page is embedded in MakerLaser and served by the same server on the same origin:
+  `GET /` (`/index.html`), `/remote.css` and `/remote.js`. The token is read from the URL fragment,
+  kept in memory/session storage, removed from the visible URL, and sent only as
+  `Authorization: Bearer <token>`. Static assets use `Cache-Control: no-store`, `nosniff`,
+  `no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin` and a strict
+  CSP with `connect-src 'self'`. API routes stay authenticated, and there are no external assets.
+- The remote shows job, connection, machine and job-running state; jogs at fixed 0.1/1/10/50 mm
+  steps; frames the prepared snapshot; requires confirmation before Start; keeps a large STOP while
+  running; polls status about once a second without overlap (paused while hidden); and on `401`
+  stops control and shows "This Send to Laser session has expired. Scan the new QR code in
+  MakerLaser."
+- Checks run on 2026-12-06: `cargo test -p makerlaser-rust-core send_api`, the full
+  `cargo test -p makerlaser-rust-core`, `cargo check --workspace`, `cargo fmt --all`,
+  `npm run ui:typecheck`, `npm run ui:lint`, the new Vitest tests and `git diff --check`.
+- **NOT yet verified:** a real phone browser over Wi-Fi, and the full path on the TTS-55 Pro. The
+  server and page have only been exercised by Rust/Vitest tests. Next hardware check: pair a phone,
+  inspect status, jog, Frame with the laser off, a small job on scrap, confirm Start, use STOP, then
+  run Send to Laser again to see the old phone session expire.
 
 ## 2026-12-05: this section wins over everything below it
 

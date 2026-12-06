@@ -146,6 +146,53 @@ button.mini { padding: 1px 6px; font-size: 12px; }
 table.summary { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
 table.summary th { text-align: left; color: var(--muted); font-weight: 400; padding: 3px 0; }
 table.summary td { text-align: right; padding: 3px 0; }
+
+/* Send to Laser pairing */
+.send-modal { width: min(500px, 94vw); }
+.send-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.send-summary .hint { display: block; margin: 0 0 2px; }
+.send-summary b { overflow-wrap: anywhere; }
+.send-address { display: flex; flex-direction: column; gap: 5px; margin: 10px 0; }
+.send-address select { min-height: 34px; }
+.send-ready { margin-top: 14px; text-align: center; color: var(--ok); font-weight: 700; }
+.send-qr {
+  display: grid;
+  place-items: center;
+  width: fit-content;
+  margin: 10px auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: #fff;
+}
+.send-qr img { display: block; width: min(280px, 72vw); height: auto; }
+.send-qr-placeholder {
+  display: grid;
+  place-items: center;
+  min-width: 220px;
+  min-height: 120px;
+  padding: 12px;
+  color: #333;
+  text-align: center;
+}
+.send-url {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0b141c;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.send-url code { padding: 0; background: none; font-size: 12px; }
 .origin-note { background: #14232f; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
 .warnings { color: var(--warn); margin: 6px 0; padding-left: 18px; }
 .checks { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }

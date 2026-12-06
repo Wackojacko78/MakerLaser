@@ -11,7 +11,9 @@ import type {
   Path2D,
   ProjectFile,
   RasterOperation,
+  SendPairing,
   SerialPortInfo,
+  PreparedJobManifest,
 } from '@/types/domain';
 
 export const api = {
@@ -29,6 +31,10 @@ export const api = {
     invoke<ImportedArtwork>('import_artwork', { path, zIndex }),
   generate: () => invoke<GenerateResponse>('generate_gcode'),
   saveGcode: (path: string) => invoke<void>('save_gcode', { path }),
+  /** Snapshots the current validated generated job. The same Rust command the desktop uses. */
+  prepareJob: () => invoke<PreparedJobManifest>('prepare_job'),
+  /** Tauri-only pairing info: the current token and private LAN address candidates. */
+  sendPairing: () => invoke<SendPairing>('send_pairing'),
 
   ports: () => invoke<SerialPortInfo[]>('list_serial_ports'),
   connect: (port: string, baud: number, simulate: boolean) =>

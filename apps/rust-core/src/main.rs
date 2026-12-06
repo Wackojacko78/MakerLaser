@@ -47,6 +47,7 @@ fn main() {
             gcode_cmds::generate_gcode,
             gcode_cmds::save_gcode,
             prepared::prepare_job,
+            send_api::pairing::send_pairing,
             machine_cmds::list_serial_ports,
             machine_cmds::machine_connect,
             machine_cmds::machine_disconnect,

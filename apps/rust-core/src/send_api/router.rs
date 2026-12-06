@@ -46,6 +46,9 @@ pub(crate) fn handle_request(
     }
 
     let path = request.url.split('?').next().unwrap_or(request.url);
+    if let Some(response) = super::remote::static_response(request.method, path) {
+        return response;
+    }
     let route = match route_for(request.method, path) {
         Ok(route) => route,
         Err(response) => return response,
@@ -732,5 +735,82 @@ mod tests {
         let start = call(&state, "POST", "/api/start", Some(&token), None, b"");
         assert_eq!(start.status, 409);
         assert_eq!(json(&start)["error"]["code"], "busy");
+    }
+
+    #[test]
+    fn the_phone_remote_is_served_without_authentication_and_with_strict_headers() {
+        let (state, token) = prepared_state();
+        for (path, content_type, marker) in [
+            ("/", "text/html; charset=utf-8", "MakerLaser"),
+            ("/index.html", "text/html; charset=utf-8", "remote.js"),
+            ("/remote.css", "text/css; charset=utf-8", "button.stop"),
+            (
+                "/remote.js",
+                "text/javascript; charset=utf-8",
+                "/api/status",
+            ),
+        ] {
+            let response = call(&state, "GET", path, None, None, b"");
+            assert_eq!(response.status, 200, "{path}");
+            assert_eq!(
+                response.header("Content-Type"),
+                Some(content_type),
+                "{path}"
+            );
+            assert_eq!(response.header("Cache-Control"), Some("no-store"), "{path}");
+            assert_eq!(
+                response.header("X-Content-Type-Options"),
+                Some("nosniff"),
+                "{path}"
+            );
+            assert_eq!(
+                response.header("Referrer-Policy"),
+                Some("no-referrer"),
+                "{path}"
+            );
+            assert_eq!(response.header("X-Frame-Options"), Some("DENY"), "{path}");
+            assert_eq!(
+                response.header("Cross-Origin-Resource-Policy"),
+                Some("same-origin"),
+                "{path}"
+            );
+            let csp = response
+                .header("Content-Security-Policy")
+                .expect("phone page needs a CSP");
+            assert!(csp.contains("default-src 'none'"), "{csp}");
+            assert!(csp.contains("script-src 'self'"), "{csp}");
+            assert!(csp.contains("style-src 'self'"), "{csp}");
+            assert!(csp.contains("connect-src 'self'"), "{csp}");
+            assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+            assert!(!has_cors_header(&response), "{path}");
+            let body = String::from_utf8(response.body).unwrap();
+            assert!(body.contains(marker), "{path}");
+            assert!(
+                !body.contains(&token),
+                "{path} must not contain the access token"
+            );
+        }
+    }
+
+    #[test]
+    fn serving_the_phone_page_does_not_authenticate_the_api() {
+        let (state, _) = prepared_state();
+        assert_eq!(call(&state, "GET", "/", None, None, b"").status, 200);
+        let api = call(&state, "GET", "/api/job", None, None, b"");
+        assert_eq!(api.status, 401);
+        assert!(!has_cors_header(&api));
+    }
+
+    #[test]
+    fn only_the_fixed_phone_routes_are_public_static_assets() {
+        let (state, token) = prepared_state();
+
+        let wrong_method = call(&state, "POST", "/", Some(&token), None, b"");
+        assert_eq!(wrong_method.status, 404);
+        assert!(wrong_method.header("Content-Security-Policy").is_none());
+
+        let unknown = call(&state, "GET", "/remote.txt", None, None, b"");
+        assert_eq!(unknown.status, 404);
+        assert!(unknown.header("Content-Security-Policy").is_none());
     }
 }

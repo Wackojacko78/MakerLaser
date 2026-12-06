@@ -8,6 +8,11 @@ use crate::prepared::PreparedJobManifest;
 /// The largest request body accepted by the Send to Laser API.
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024;
 
+/// A strict policy for the fully local phone page: no remote scripts, styles, frames or hosts.
+pub(crate) const STATIC_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; \
+base-uri 'none'; form-action 'none'; object-src 'none'";
+
 pub(crate) struct ApiRequest<'a> {
     pub method: &'a str,
     pub url: &'a str,
@@ -80,6 +85,30 @@ impl ApiResponse {
 
     pub(crate) fn ok() -> Self {
         Self::json(200, &OkBody { ok: true })
+    }
+
+    /// A fixed embedded asset for the phone page. It is not JSON and it carries the strict
+    /// headers that keep the page local to this origin.
+    pub(crate) fn static_asset(content_type: &str, body: &str) -> Self {
+        ApiResponse {
+            status: 200,
+            body: body.as_bytes().to_vec(),
+            headers: vec![
+                ("Content-Type".to_string(), content_type.to_string()),
+                ("Cache-Control".to_string(), "no-store".to_string()),
+                ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+                ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+                ("X-Frame-Options".to_string(), "DENY".to_string()),
+                (
+                    "Cross-Origin-Resource-Policy".to_string(),
+                    "same-origin".to_string(),
+                ),
+                (
+                    "Content-Security-Policy".to_string(),
+                    STATIC_CSP.to_string(),
+                ),
+            ],
+        }
     }
 
     pub(crate) fn error(status: u16, code: &'static str, message: impl Into<String>) -> Self {
