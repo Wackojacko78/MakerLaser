@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Extracts a bearer token from `Authorization` or the explicit MakerLaser header.
-pub(crate) fn token_from_headers<'a>(headers: &'a [(String, String)]) -> Option<&'a str> {
+pub(crate) fn token_from_headers(headers: &[(String, String)]) -> Option<&str> {
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("authorization") {
             let value = value.trim();
