@@ -168,7 +168,20 @@ Press **Start…**. A pre-flight dialog shows the job summary and, for a real ma
 confirm. Then watch the progress. **Pause** and **Resume** hold the job. **STOP** halts everything
 at once and switches the laser off. Stay with the machine until the job ends.
 
-## 10. Save
+## 10. Send to Laser (phone remote)
+
+Generate and preview the job first. **Send to Laser…** in the toolbar then runs the same Rust
+preparation and safety checks as the desktop, and opens a pairing panel with the job name, size,
+a QR code and the URL. The phone must be on the same Wi-Fi. If MakerLaser finds more than one
+private LAN address, choose the one the phone can reach.
+
+Scan the QR code on the phone. The page shows the prepared job and machine state; the large
+arrows jog at the chosen step, **Frame** traces the job, **Start** asks for confirmation, and
+the red **STOP** is always available while a job is running. The phone never talks to FluidNC:
+MakerLaser Desktop remains the only machine connection. Running Send to Laser again creates a new
+session and the old phone page stops working; scan the new QR code.
+
+## 11. Save
 
 **Save** writes a `.mlp` project (artwork, layers, machine and settings, with the images inside).
 **Save G-code…** (a button on the **G-code** tab, once you have generated) writes the previewed

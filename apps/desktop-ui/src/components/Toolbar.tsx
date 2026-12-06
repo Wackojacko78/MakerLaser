@@ -7,12 +7,16 @@ import {
   openProjectFlow,
   saveFlow,
 } from '@/lib/actions';
+import { errorMessage } from '@/lib/format';
+import { canSendToLaser, prepareSendToLaser, type SendToLaserResult } from '@/lib/sendToLaser';
 import { useJobStore } from '@/state/jobStore';
+import { useNoticeStore } from '@/state/noticeStore';
 import { previewOptions, usePreviewOptions } from '@/state/previewStore';
 import { useProjectStore } from '@/state/projectStore';
 import { useRightTabStore } from '@/state/rightTabStore';
 import { useViewStore } from '@/state/viewStore';
 import { MachineSettingsDialog } from '@/components/MachineSettingsDialog';
+import { SendToLaserDialog } from '@/components/SendToLaserDialog';
 import { TestGridDialog } from '@/components/TestGridDialog';
 import { ArrangeDialog } from '@/components/ArrangeDialog';
 
@@ -31,11 +35,15 @@ export function Toolbar() {
   const busy = useJobStore((s) => s.busy);
   const running = useJobStore((s) => s.running);
   const showPreview = useJobStore((s) => s.showPreview);
-  const hasResult = useJobStore((s) => s.result !== null);
+  const result = useJobStore((s) => s.result);
+  const resultRevision = useJobStore((s) => s.resultRevision);
+  const hasResult = result !== null;
+  const revision = useProjectStore((s) => s.revision);
   const setShowPreview = useJobStore((s) => s.setShowPreview);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gridOpen, setGridOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
+  const [sendPairing, setSendPairing] = useState<SendToLaserResult | null>(null);
   const rightTab = useRightTabStore((s) => s.tab);
   const toggleRightTab = useRightTabStore((s) => s.toggle);
   const shapeToolsOpen = rightTab === 'shape';
@@ -43,6 +51,25 @@ export function Toolbar() {
   const travel = usePreviewOptions();
 
   if (!project) return null;
+
+  const canSend = canSendToLaser({
+    hasResult,
+    fresh: result !== null && resultRevision === revision,
+    safe:
+      result !== null &&
+      result.safety.errors.length === 0 &&
+      result.segments.length > 0,
+    busy,
+    running,
+  });
+
+  const sendToLaser = async () => {
+    try {
+      setSendPairing(await prepareSendToLaser());
+    } catch (error) {
+      useNoticeStore.getState().show('error', `Send to Laser failed: ${errorMessage(error)}`);
+    }
+  };
 
   return (
     <header className="toolbar">
@@ -130,11 +157,26 @@ export function Toolbar() {
         <button className="primary" onClick={() => void generateFlow()} disabled={busy || running} title="Generate toolpath and G-code (Ctrl+Enter)">
           {busy ? 'Generating…' : 'Generate & Preview'}
         </button>
+        <button
+          className="accent"
+          onClick={() => void sendToLaser()}
+          disabled={!canSend}
+          title="Prepare this validated job and show a QR code for a phone on the same Wi-Fi"
+        >
+          Send to Laser…
+        </button>
       </div>
 
       {settingsOpen && <MachineSettingsDialog onClose={() => setSettingsOpen(false)} />}
       {gridOpen && <TestGridDialog onClose={() => setGridOpen(false)} />}
       {arrangeOpen && <ArrangeDialog onClose={() => setArrangeOpen(false)} />}
+      {sendPairing && (
+        <SendToLaserDialog
+          manifest={sendPairing.manifest}
+          pairing={sendPairing.pairing}
+          onClose={() => setSendPairing(null)}
+        />
+      )}
     </header>
   );
 }

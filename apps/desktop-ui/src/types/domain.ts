@@ -8,6 +8,11 @@ export interface Point2 {
   y: number;
 }
 
+export interface BoundingBox {
+  min: Point2;
+  max: Point2;
+}
+
 /** SVG-style affine matrix: x' = a*x + c*y + e ; y' = b*x + d*y + f (Y-down, mm). */
 export interface Transform2D {
   a: number;
@@ -309,6 +314,30 @@ export interface GenerateResponse {
   estimated_travel_seconds?: number;
   /** True when the estimate uses the machine's acceleration. Absent in a response from an older build. */
   estimate_modelled?: boolean;
+}
+
+export interface PreparedJobManifest {
+  id: string;
+  name: string;
+  line_count: number;
+  width_mm: number;
+  height_mm: number;
+  bounds: BoundingBox;
+  start_from: StartFrom;
+  job_origin: JobOrigin;
+  created_at_unix_ms: number;
+}
+
+export interface LanAddress {
+  ip: string;
+  name: string;
+}
+
+/** Tauri-only pairing information. Never returned by the local HTTP API. */
+export interface SendPairing {
+  token: string;
+  port: number;
+  addresses: LanAddress[];
 }
 
 export type MachineState =

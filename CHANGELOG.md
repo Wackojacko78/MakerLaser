@@ -4,6 +4,21 @@
 
 ### Added
 
+**Send to Laser**
+- Send to Laser from the toolbar: MakerLaser runs the existing Rust `prepare_job`, then shows a
+  pairing panel with the job name, size, a QR code and a manually selectable private LAN address.
+  The phone URL is `http://<selected-ip>:39271/#token=<token>`, with the token in the fragment so it
+  is not sent in the HTTP request line.
+- The phone remote is served by MakerLaser itself on the same local origin as the Phase 2 API.
+  It is embedded in the application, works without internet access, has a strict CSP and no CORS,
+  and keeps API authentication. It shows status, machine state, position and job state; jogs with
+  fixed 0.1, 1, 10 and 50 mm steps; frames; starts only after an explicit confirmation; and keeps a
+  large STOP available while running. A `401` after a replacement job shows the new-QR-code message
+  and disables control.
+- Private LAN address selection is conservative: normal 10/8, 172.16/12 and 192.168/16 addresses
+  are preferred, APIPA is only a fallback, and identifiable virtual/VPN/container adapters,
+  loopback and public addresses are ignored. Multiple candidates require a user choice.
+
 **Drawing and text**
 - Rectangle, ellipse, polygon, star and text tools: drag or click on the canvas, type exact sizes
   and press Tab between the boxes, with no pop-up dialogs. Text is typed straight onto the canvas.

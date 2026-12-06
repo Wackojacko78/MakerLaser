@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>MakerLaser Remote</title>
+  <link rel="stylesheet" href="/remote.css">
+</head>
+<body>
+<main id="remote" class="remote">
+  <header class="top">
+    <h1>Maker<span>Laser</span></h1>
+    <span id="connection" class="pill warn">Connecting…</span>
+  </header>
+
+  <section id="expired" class="banner danger" role="alert" hidden></section>
+  <section id="error" class="banner danger" role="alert" hidden></section>
+
+  <section class="card job">
+    <h2 id="job-name">Prepared job</h2>
+    <p id="job-size" class="muted"></p>
+    <dl class="live">
+      <div>
+        <dt>Machine</dt>
+        <dd id="machine-state">—</dd>
+      </div>
+      <div>
+        <dt>X / Y</dt>
+        <dd id="position">—</dd>
+      </div>
+      <div>
+        <dt>Job</dt>
+        <dd id="job-state">—</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <h2>Jog</h2>
+      <small class="muted">mm</small>
+    </div>
+    <div id="steps" class="steps" role="group" aria-label="Jog increment"></div>
+    <div class="jog-pad" role="group" aria-label="Jog the laser head">
+      <span></span>
+      <button id="jog-up" type="button" class="jog" title="Up the screen (Y−)" aria-label="Move up the screen (Y minus)">↑</button>
+      <span></span>
+      <button id="jog-left" type="button" class="jog" title="Left (X−)" aria-label="Move left (X minus)">←</button>
+      <span class="jog-centre" aria-hidden="true">Move</span>
+      <button id="jog-right" type="button" class="jog" title="Right (X+)" aria-label="Move right (X plus)">→</button>
+      <span></span>
+      <button id="jog-down" type="button" class="jog" title="Down the screen (Y+)" aria-label="Move down the screen (Y plus)">↓</button>
+      <span></span>
+    </div>
+  </section>
+
+  <section class="card actions">
+    <button id="frame" type="button" class="wide">Frame</button>
+    <button id="start" type="button" class="wide start">Start</button>
+  </section>
+
+  <footer class="control-bar">
+    <button id="stop" type="button" class="stop">STOP</button>
+  </footer>
+</main>
+
+<div id="confirm-backdrop" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Start the laser?</h2>
+    <p>Start <strong id="confirm-job">the prepared job</strong>?</p>
+    <p class="warning">The laser will begin the prepared operation. Make sure the machine is clear and the lid or door is safe.</p>
+    <div class="modal-actions">
+      <button id="confirm-cancel" type="button">Cancel</button>
+      <button id="confirm-start" type="button" class="start">Start job</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/remote.js"></script>
+</body>
+</html>
