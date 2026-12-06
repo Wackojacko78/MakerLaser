@@ -8,18 +8,31 @@ mod commands;
 mod console;
 mod placement;
 mod prepared;
+mod send_api;
 mod state;
 
 use commands::{
     config_cmds, gcode_cmds, geometry_cmds, import_cmds, machine_cmds, material_cmds, project_cmds,
 };
+use tauri::Manager;
 
 fn main() {
     env_logger::init();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppState::default())
+        .setup(|app| {
+            match send_api::start(app.handle().clone()) {
+                Ok(server) => {
+                    app.manage(server);
+                }
+                Err(error) => {
+                    log::error!("Send to Laser API could not start: {error}");
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             project_cmds::new_project,
             project_cmds::machine_presets,
@@ -59,6 +72,14 @@ fn main() {
             geometry_cmds::boolean_paths,
             geometry_cmds::offset_paths,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MakerLaser");
+        .build(tauri::generate_context!())
+        .expect("error while building MakerLaser");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(server) = app_handle.try_state::<send_api::ApiServer>() {
+                server.stop();
+            }
+        }
+    });
 }

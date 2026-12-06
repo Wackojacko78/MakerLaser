@@ -14,7 +14,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::commands::machine_cmds::frame_rectangle;
-use crate::state::{fingerprint, lock, AppState, GeneratedJob};
+use crate::state::{fingerprint, lock, new_send_token, AppState, GeneratedJob, SendSession};
 
 /// An immutable snapshot of one validated generated job and the project that produced it.
 ///
@@ -28,7 +28,6 @@ pub struct PreparedJob {
     name: String,
     lines: Vec<String>,
     /// Kept for the Phase 2 execution endpoint; preparation has already proved it safe.
-    #[allow(dead_code)]
     safety: SafetyReport,
     /// Kept for Phase 2 execution/revalidation.
     #[allow(dead_code)]
@@ -49,6 +48,8 @@ pub struct PreparedJobManifest {
     pub line_count: usize,
     pub width_mm: f64,
     pub height_mm: f64,
+    /// Visible artwork extent in workspace coordinates.
+    pub bounds: BoundingBox,
     pub start_from: StartFrom,
     pub job_origin: JobOrigin,
     pub created_at_unix_ms: u64,
@@ -109,17 +110,46 @@ impl PreparedJob {
         })
     }
 
-    fn manifest(&self) -> PreparedJobManifest {
+    pub(crate) fn manifest(&self) -> PreparedJobManifest {
         PreparedJobManifest {
             id: self.id,
             name: self.name.clone(),
             line_count: self.lines.len(),
             width_mm: self.extent.width(),
             height_mm: self.extent.height(),
+            bounds: self.extent,
             start_from: self.start_from,
             job_origin: self.job_origin,
             created_at_unix_ms: self.created_at_unix_ms,
         }
+    }
+
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub(crate) fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    pub(crate) fn safety(&self) -> &SafetyReport {
+        &self.safety
+    }
+
+    pub(crate) fn extent(&self) -> &BoundingBox {
+        &self.extent
+    }
+
+    pub(crate) fn machine(&self) -> &MachineProfile {
+        &self.machine
+    }
+
+    pub(crate) fn start_from(&self) -> StartFrom {
+        self.start_from
+    }
+
+    pub(crate) fn job_origin(&self) -> JobOrigin {
+        self.job_origin
     }
 }
 
@@ -153,7 +183,17 @@ pub(crate) fn prepare_current_job(state: &AppState) -> Result<PreparedJobManifes
     }
 
     let manifest = prepared.manifest();
-    *lock(&state.prepared)? = Some(prepared);
+    let prepared_id = prepared.id;
+    let session = SendSession {
+        token: new_send_token(),
+        prepared_id,
+    };
+    // Hold both locks before changing either, so requests cannot see a new job with the old
+    // session or a new token with the old job.
+    let mut prepared_slot = lock(&state.prepared)?;
+    let mut session_slot = lock(&state.send_session)?;
+    *prepared_slot = Some(prepared);
+    *session_slot = Some(session);
     Ok(manifest)
 }
 

@@ -23,6 +23,7 @@ use crate::console::{changes_machine_coordinates, check_console_line};
 use crate::placement::{
     frame_laser_s, frame_program, laser_frame_program, place_program, Placement,
 };
+use crate::prepared::PreparedJob;
 use crate::state::{fingerprint, lock, AppState, POISONED};
 
 const FRAME_FEED_MM_MIN: f64 = 3000.0;
@@ -121,6 +122,80 @@ pub(crate) fn frame_rectangle(
     let a = machine.workspace_to_machine(extent.min);
     let b = machine.workspace_to_machine(extent.max);
     ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)))
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedFramePlan {
+    pub min: (f64, f64),
+    pub max: (f64, f64),
+    pub feed_mm_min: f64,
+    pub relative: Option<Placement>,
+}
+
+/// The Frame operation for exactly the prepared snapshot. It never reads the current project.
+pub(crate) fn prepared_frame_plan(
+    state: &AppState,
+    prepared: &PreparedJob,
+) -> Result<PreparedFramePlan, String> {
+    let extent = prepared.extent();
+    if !extent.fits_within(
+        &prepared.machine().bed_bounds(),
+        makerlaser_project::BOUNDS_TOLERANCE_MM,
+    ) {
+        return Err(
+            "The prepared artwork reaches outside the machine bed; prepare the job again."
+                .to_string(),
+        );
+    }
+    let (min, max) = frame_rectangle(prepared.machine(), extent);
+    if ![min.0, min.1, max.0, max.1]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return Err("The job bounds are not valid positions.".to_string());
+    }
+    Ok(PreparedFramePlan {
+        min,
+        max,
+        feed_mm_min: FRAME_FEED_MM_MIN.min(prepared.machine().max_feed_rate_mm_min),
+        relative: relative_placement_for(
+            state,
+            prepared.start_from(),
+            prepared.job_origin(),
+            extent,
+            prepared.machine(),
+        )?,
+    })
+}
+
+/// The Start plan for exactly the prepared snapshot, with physical placement resolved now.
+pub(crate) fn prepared_start_plan(
+    state: &AppState,
+    prepared: &PreparedJob,
+) -> Result<(Vec<String>, Option<Placement>), String> {
+    if !prepared.safety().is_safe_to_run() {
+        return Err(format!(
+            "Safety check failed: {}",
+            prepared.safety().errors.join(" ")
+        ));
+    }
+    if !prepared.extent().fits_within(
+        &prepared.machine().bed_bounds(),
+        makerlaser_project::BOUNDS_TOLERANCE_MM,
+    ) {
+        return Err(
+            "The prepared artwork reaches outside the machine bed; prepare the job again."
+                .to_string(),
+        );
+    }
+    let relative = relative_placement_for(
+        state,
+        prepared.start_from(),
+        prepared.job_origin(),
+        prepared.extent(),
+        prepared.machine(),
+    )?;
+    Ok((prepared.lines().to_vec(), relative))
 }
 
 /// The box desktop Machine Frame has always traced: visible objects on enabled layers only.
@@ -249,9 +324,7 @@ pub fn machine_status(state: State<'_, AppState>) -> Result<GrblStatus, String> 
     controller.query_status().map_err(|e| e.to_string())
 }
 
-/// Jog in *screen* directions (Y-down workspace deltas, in mm): "up" is negative `dy`.
-#[tauri::command(async)]
-pub fn machine_jog(state: State<'_, AppState>, dx: f64, dy: f64, feed: f64) -> Result<(), String> {
+pub(crate) fn validate_jog_values(dx: f64, dy: f64, feed: f64) -> Result<(), String> {
     if !(dx.is_finite() && dy.is_finite() && feed.is_finite()) || feed <= 0.0 {
         return Err("Invalid jog request.".to_string());
     }
@@ -260,15 +333,31 @@ pub fn machine_jog(state: State<'_, AppState>, dx: f64, dy: f64, feed: f64) -> R
             "Jog distance is limited to {MAX_JOG_MM:.0} mm per move."
         ));
     }
-    let (profile_feed, mdx, mdy) = {
-        let project = lock(&state.project)?;
-        let (mdx, mdy) = project.machine.workspace_delta_to_machine(dx, dy);
-        (project.machine.max_feed_rate_mm_min, mdx, mdy)
-    };
+    Ok(())
+}
+
+/// Jog using a specific machine profile. The desktop uses the current project; the Send to
+/// Laser API uses the prepared snapshot so it cannot pick up unrelated project edits.
+pub(crate) fn jog_machine_with(
+    state: &AppState,
+    machine: &MachineProfile,
+    dx: f64,
+    dy: f64,
+    feed: f64,
+) -> Result<(), String> {
+    validate_jog_values(dx, dy, feed)?;
+    let (mdx, mdy) = machine.workspace_delta_to_machine(dx, dy);
     let mut controller = state.controller()?;
     controller
-        .jog(mdx, mdy, feed.min(profile_feed))
+        .jog(mdx, mdy, feed.min(machine.max_feed_rate_mm_min))
         .map_err(|e| e.to_string())
+}
+
+/// Jog in *screen* directions (Y-down workspace deltas, in mm): "up" is negative `dy`.
+#[tauri::command(async)]
+pub fn machine_jog(state: State<'_, AppState>, dx: f64, dy: f64, feed: f64) -> Result<(), String> {
+    let machine = lock(&state.project)?.machine.clone();
+    jog_machine_with(&state, &machine, dx, dy, feed)
 }
 
 #[tauri::command(async)]
@@ -421,12 +510,38 @@ pub fn machine_start(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
     run_job(app, &state, lines, relative)
 }
 
+fn begin_running(state: &AppState) -> Result<RunningGuard, String> {
+    if state
+        .job_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("A job is already running.".to_string());
+    }
+    state.job_control.reset();
+    Ok(RunningGuard(state.job_running.clone()))
+}
+
 pub(crate) fn run_job(
     app: tauri::AppHandle,
     state: &AppState,
     lines: Vec<String>,
     relative: Option<Placement>,
 ) -> Result<(), String> {
+    run_job_with(state, lines, relative, move |event| {
+        let _ = app.emit("job-event", event);
+    })
+}
+
+pub(crate) fn run_job_with<F>(
+    state: &AppState,
+    lines: Vec<String>,
+    relative: Option<Placement>,
+    emit: F,
+) -> Result<(), String>
+where
+    F: Fn(JobEventPayload) + Send + 'static,
+{
     // Every run clears a stale G92 offset; the relative modes also place the job around the head.
     let lines = place_program(&lines, relative.as_ref())?;
 
@@ -437,25 +552,17 @@ pub(crate) fn run_job(
         }
     }
 
-    if state
-        .job_running
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("A job is already running.".to_string());
-    }
-    state.job_control.reset();
+    let running = begin_running(state)?;
 
     let controller = state.controller.clone();
     let control = state.job_control.clone();
-    let running = RunningGuard(state.job_running.clone());
     let user_origin = state.user_origin.clone();
 
     std::thread::spawn(move || {
         let _running = running;
         let outcome = match controller.lock() {
             Ok(mut c) => c.run_program(&lines, &control, &mut |event| {
-                let _ = app.emit("job-event", JobEventPayload::from(event));
+                emit(JobEventPayload::from(event));
             }),
             Err(_) => Err(MachineError::InternalState(
                 "controller lock poisoned".into(),
@@ -468,16 +575,28 @@ pub(crate) fn run_job(
                 if let Ok(mut origin) = user_origin.lock() {
                     *origin = None;
                 }
-                let _ = app.emit(
-                    "job-event",
-                    JobEventPayload::Failed {
-                        message: e.to_string(),
-                    },
-                );
+                emit(JobEventPayload::Failed {
+                    message: e.to_string(),
+                });
             }
         }
     });
     Ok(())
+}
+
+/// Runs exactly the prepared snapshot. Used by the authenticated Send to Laser API.
+pub(crate) fn run_prepared_job(
+    state: &AppState,
+    prepared: &PreparedJob,
+    app: Option<tauri::AppHandle>,
+) -> Result<(), String> {
+    let (lines, relative) = prepared_start_plan(state, prepared)?;
+    match app {
+        Some(app) => run_job_with(state, lines, relative, move |event| {
+            let _ = app.emit("job-event", event);
+        }),
+        None => run_job_with(state, lines, relative, |_| {}),
+    }
 }
 
 fn realtime(state: &AppState) -> Result<Arc<dyn makerlaser_machine::RealtimeControl>, String> {
@@ -750,5 +869,129 @@ mod tests {
         connect_machine(&state, String::new(), 115_200, true).unwrap();
         stop_machine(&state).unwrap();
         assert_still_prepared(&state);
+    }
+}
+
+#[cfg(test)]
+mod send_api_tests {
+    use super::*;
+
+    fn prepared_state() -> AppState {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, StartFrom::CurrentPosition);
+        crate::prepared::prepare_current_job(&state).unwrap();
+        state
+    }
+
+    fn send_token(state: &AppState) -> String {
+        state
+            .send_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .token
+            .clone()
+    }
+
+    fn prepared_job(state: &AppState) -> PreparedJob {
+        state.prepared.lock().unwrap().as_ref().unwrap().clone()
+    }
+
+    #[test]
+    fn only_one_job_can_begin_at_a_time() {
+        let state = AppState::default();
+        let first = begin_running(&state).unwrap();
+        assert!(begin_running(&state).is_err());
+        drop(first);
+        assert!(begin_running(&state).is_ok());
+    }
+
+    #[test]
+    fn jog_validation_refuses_non_finite_and_oversized_moves() {
+        for (dx, dy, feed) in [
+            (f64::NAN, 0.0, 1000.0),
+            (0.0, f64::INFINITY, 1000.0),
+            (0.0, 0.0, f64::NAN),
+            (0.0, 0.0, 0.0),
+            (1001.0, 0.0, 1000.0),
+            (0.0, -1001.0, 1000.0),
+        ] {
+            assert!(
+                validate_jog_values(dx, dy, feed).is_err(),
+                "{dx} {dy} {feed}"
+            );
+        }
+        assert!(validate_jog_values(1000.0, -1000.0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn prepared_start_plan_uses_the_snapshot_not_later_generated_lines() {
+        let state = prepared_state();
+        let prepared = prepared_job(&state);
+        state.generated.lock().unwrap().as_mut().unwrap().lines = vec!["M5".to_string()];
+
+        let (lines, relative) = prepared_start_plan(&state, &prepared).unwrap();
+        assert_eq!(lines, prepared.lines());
+        assert!(relative.is_some());
+    }
+
+    #[test]
+    fn prepared_frame_plan_uses_the_snapshot_not_later_project_edits() {
+        let state = prepared_state();
+        let prepared = prepared_job(&state);
+        let expected = frame_rectangle(prepared.machine(), prepared.extent());
+        let first = prepared_frame_plan(&state, &prepared).unwrap();
+        assert_eq!((first.min, first.max), expected);
+
+        state.project.lock().unwrap().objects[0].transform =
+            makerlaser_common::Transform2D::translate(100.0, 100.0);
+        let second = prepared_frame_plan(&state, &prepared).unwrap();
+        assert_eq!((second.min, second.max), expected);
+    }
+
+    #[test]
+    fn prepared_frame_plan_needs_the_user_origin_at_execution_time() {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, StartFrom::UserOrigin);
+        crate::prepared::prepare_current_job(&state).unwrap();
+        let prepared = prepared_job(&state);
+        let err = prepared_frame_plan(&state, &prepared).unwrap_err();
+        assert!(err.contains("no user origin is set"), "{err}");
+
+        *state.user_origin.lock().unwrap() = Some((120.0, 80.0));
+        let plan = prepared_frame_plan(&state, &prepared).unwrap();
+        assert!(plan.relative.is_some());
+    }
+
+    #[test]
+    fn stop_disconnect_and_reconnect_keep_the_send_token() {
+        let state = prepared_state();
+        let first = send_token(&state);
+
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        stop_machine(&state).unwrap();
+        assert_eq!(send_token(&state), first);
+
+        disconnect_machine(&state).unwrap();
+        assert_eq!(send_token(&state), first);
+
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        assert_eq!(send_token(&state), first);
+    }
+
+    #[test]
+    fn a_prepared_job_can_start_without_a_tauri_handle() {
+        let state = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        let prepared = prepared_job(&state);
+
+        run_prepared_job(&state, &prepared, None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while is_running(&state) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!is_running(&state));
+        assert!(state.prepared.lock().unwrap().is_some());
     }
 }
