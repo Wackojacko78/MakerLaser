@@ -1,196 +1,348 @@
-# Implementation report: Agent-assisted development workflow
+# Implementation report: SVG colour import and path operation assignment
 
-- **Task:** Agent-assisted development workflow
+- **Task:** SVG colour import and path operation assignment
 - **Reported:** 2026-12-07
-- **Branch:** agent-workflow
-- **Base commit:** dbc32d8
-- **Outcome:** COMPLETE (repository automation; hardware not applicable)
+- **Branch:** svg-colour-import
+- **Base commit:** 1b38127
+- **Outcome:** COMPLETE
 
 ## Task
 
-Build a durable, file-based workflow for agent-assisted development: Copilot writes the task,
-OpenCode implements it, runs one canonical validation, and writes a structured report and a
-hardware-test checklist. The user records real-machine results. No service, daemon, database or
-agent framework is added, and nothing may commit, push, merge or change branches. The full
-specification is in `agent/TASK.md`.
+Improve MakerLaser's SVG workflow so imported SVG colour information is preserved and useful for
+laser operation assignment, and so the user can select individual vector paths or connected sets
+of paths and reassign them between Cut, Score and Engrave inside MakerLaser, without editing the
+SVG externally. The full specification is in agent/TASK.md.
 
 ## Outcome
 
-COMPLETE. All eleven canonical checks passed, including the thirteen workflow self-tests. No
-machine-control code changed, so there are no hardware tests; the checklist records NOT APPLICABLE.
-Nothing was committed, pushed, merged or switched.
+COMPLETE. SVG stroke/fill colours are resolved, normalised and kept as optional per-path
+metadata; each distinct colour is imported as its own object; individual and connected path
+selection work on the canvas; picked paths can be moved between Cut, Score and Engrave through
+the existing layer model, as one undoable step, and the result survives save/reopen. Automated
+validation passes. No hardware test was required or performed, and none is claimed.
 
 ## Repository state before work
 
-- Branch: agent-workflow
-- Commit: dbc32d8 (`dbc32d89cfc5bd9cfd44685d61d85c27a66aacfb`)
-- Working tree: clean (`git status --porcelain` was empty)
-- Existing verification: `verify-makerlaser.ps1` -> `scripts/verify.mjs`, which formats Rust and
-  installs npm packages, so it was not suitable as the read-only agent check.
+- Branch: `svg-colour-import`
+- Commit: `1b38127` ("Merge pull request #6 from Wackojacko78/agent-workflow")
+- Working tree: dirty before any edit, with the task cycle's own documents:
+  modified `agent/HARDWARE_TEST.md`, `agent/HISTORY.md`, `agent/REPORT.md`, `agent/TASK.md`,
+  `agent/VALIDATION.md`; untracked `agent/history/`. They were preserved, not discarded.
 
 ## Architecture findings
 
-- The repository already has `STATUS.md` (handoff state), `VERIFICATION.md` (automated versus
-  hardware evidence) and the developer verification helper above.
-- There was no permanent agent instruction file (no AGENTS.md or equivalent).
-- Rust is a Cargo workspace with six members; the UI is an npm workspace in `apps/desktop-ui`;
-  PowerShell is the native Windows shell; CI runs on Ubuntu and Windows.
-- `scripts/check-docs.mjs` already enforces documentation consistency, so the agent verifier
-  reuses it instead of duplicating those checks.
+- The repository is a Rust workspace plus a React/TypeScript desktop UI. `packages/common`
+  holds the serde domain models (`WorkspaceObject`, `VectorData`, `Layer`, `LaserOperation`),
+  `packages/geometry` the SVG/DXF importers and Clipper2 geometry, `packages/project` the
+  planner, toolpaths, G-code, safety and `.mlp` format, `packages/machine` the controller, and
+  `apps/rust-core` the Tauri commands. The UI is React + Zustand + Konva.
+- SVG import (`packages/geometry/src/svg_import.rs`) returned a flat `Vec<Path2D>` plus warnings;
+  it ignored paint entirely and flattened every shape to its outline. `import_artwork`
+  (`apps/rust-core/src/commands/import_cmds.rs`) made one `WorkspaceObject` from all of it, and
+  the UI added that object to the project and put it on the default Score layer.
+- Operations are derived from layers, not objects: `cam::plan_operations` groups objects by
+  `layer_id` and `LayerKind` into `LaserOperation`s, then `toolpath::generate_toolpath` emits the
+  moves. The UI never builds G-code. So per-path operation assignment belongs on the existing
+  layer model, not in a second operation system.
+- Selection was object-level (`selected: UUID[]`) in `projectStore`; the Konva Transformer, the
+  Properties panel and the Layers panel all key off it. Undo stores whole-project snapshots that
+  share each object's immutable `kind` payload.
+- `.mlp` is a zip with `project.json`; every later field uses `#[serde(default)]`, so optional
+  additions keep `schema_version` 1 and old projects load unchanged.
 
 ## Implementation
 
-- `AGENTS.md` holds the permanent rules (read the repo first, preserve user work, no Git actions,
-  focused scope, reuse abstractions, laser safety, honest validation, report and hardware files).
-- `agent/TASK.md` is the per-task specification; templates keep it short because `AGENTS.md`
-  carries the recurring rules.
-- `scripts/agent-common.ps1` is shared by all four scripts: repository-root resolution,
-  working-tree fingerprint, Markdown field/section parsing, hardware assessment, report-section
-  assessment, ANSI stripping and atomic UTF-8 writes.
-- `scripts/agent-verify.ps1` discovers the real commands from the repository (Cargo workspace,
-  `package.json` scripts, docs checker, git) and runs every one. It records exit codes, durations,
-  failure locations and warnings from passing commands, writes `agent/VALIDATION.md` atomically and
-  separate raw logs under `agent/logs/<timestamp>/`. Full mode is the default; `-Quick` is a
-  documented development subset that handoff refuses.
-- `scripts/agent-status.ps1` prints the repository, branch, commit, tree state, task, validation
-  freshness, hardware status, report completeness and next action; it writes nothing.
-- `scripts/agent-new-task.ps1` archives the previous TASK/REPORT/HARDWARE/VALIDATION documents under
-  `agent/history/<timestamp>-<task-name>/`, appends to `agent/HISTORY.md`, clears only generated
-  logs, and writes fresh files from the templates. It refuses a non-completed task without
-  `-Force`; only explicit `-CreateBranch` creates a branch, and only on a clean tree.
-- `scripts/agent-finish.ps1` requires a full PASS whose fingerprint still matches the working
-  tree, a complete report, and an honest hardware status. It cross-checks that the report cannot
-  claim hardware PASS without user-recorded checklist results, shows the Git state and prints
-  suggested commands without running them.
-- Phone job progress was added to `docs/roadmap.md` only.
+**Effective SVG colour.** New pure module `packages/geometry/src/svg_paint.rs` carries an
+inherited `PaintStyle` (`fill`, `stroke`, `color`, `stroke-width`, `opacity`, `fill-opacity`,
+`stroke-opacity`, `visibility`). The importer applies each element's presentation attributes and
+then its `style` attribute (CSS order) on top of the parent's style, through groups, `use` and
+`symbol` targets. `effective_paint()` returns a `PathPaint` only for paints that would be visible:
+`none`/`transparent`, zero stroke width, zero opacity and `visibility:hidden` are dropped.
+
+**Normalisation.** Colours are parsed to upper-case `#RRGGBB`: hex 3/4/6/8 digits (alpha 0 is
+transparent), `rgb()`/`rgba()`, `hsl()`/`hsla()`, `currentColor` (against the inherited `color`),
+`url(#id) fallback` (only the fallback colour; gradients are not rendered) and a table of common
+CSS named colours. Equivalent spellings (`red`, `#f00`, `rgb(255,0,0)`) become one value, so they
+cannot create duplicate groups. Unsupported named colours are honestly treated as no colour.
+
+**Stroke and fill representation.** Geometry is still the outline, as before; there is no second
+geometry for a fill. A path records its visible stroke and/or fill. When both are visible, both
+are kept, and the grouping colour is the stroke (the outline is the stroke), else the fill.
+
+**Imported grouping.** `SvgImportResult` now returns `path_paint` aligned with `paths`.
+`import_artwork` shifts the whole artwork to the origin first (so groups stay aligned), then
+splits paths by grouping colour, preserving first-appearance order: one `WorkspaceObject` per
+colour, named `logo #FF0000` (or `logo (no colour)` when mixed), each carrying `path_paint`.
+Single-colour and colourless SVGs still produce exactly one object named after the file, and
+DXF/images are unchanged. The command now returns `{ objects, warnings }`; the UI adds all
+objects in one undo step.
+
+**Individual and multi-path selection.** Alt+click on a path picks it (Shift/Ctrl also held adds
+it or takes it out, using the existing `isAdditiveSelect` convention); the object remains
+selected so the rest of the UI keeps working, but the Transformer is hidden while paths are
+picked. Picked paths are drawn cyan. This is documented in `docs/canvas-interactions.md`. A
+locked object's paths cannot be picked.
+
+**Connected selection.** The Properties panel's **Select connected** button expands a pick to
+every path whose ends touch, directly or through other paths. Connectivity is computed on
+demand in workspace coordinates over visible vector paths, using a tolerance-sized grid hash and
+a breadth-first walk, so it does not compare every pair and does not scan on pointer movement.
+Tolerance is `CONNECT_TOLERANCE_MM = 0.05` mm: larger than the 0.01 mm Clipper grid and 0.02 mm
+flattening, smaller than a real gap. Open paths connect by their two endpoints; a closed outline
+has no ends, so any of its vertices may connect. Colour is never consulted.
+
+**Operation reassignment.** `apps/desktop-ui/src/lib/pathReassign.ts` moves paths in one project
+draft. Every path of an object moves: the object's `layer_id` changes (no split, same id). Some
+paths move: the object is split, the copy holding exactly those paths is inserted right after it
+on the target layer, and paths, `path_paint` and `nodes` are subset together. Text/shape objects
+(with a `source`) are refused because their outlines are a recipe result; image layers are
+refused. Properties offers **Move to Cut / Score / Engrave** (Engrave = the Fill layer, vector
+fill), and the Layers panel's **Assign** moves picked paths too. If a layer of the requested kind
+does not exist, one is created with the same defaults as Rust's `Layer::new`. Layers are never
+deleted automatically, matching the existing layer lifecycle; an object whose every path moves is
+moved whole, so an import group is not left empty.
+
+**Undo/redo.** The whole reassignment is one `mutate` call, so it is one history entry however
+many paths or target layers it touched. Undo restores the previous project snapshot (and clears
+the pick, as undo always clears selection); redo reapplies it. Covered by Vitest tests.
+
+**Save/reopen.** `VectorData.path_paint` is `Option<Vec<PathPaint>>` with `#[serde(default,
+skip_serializing_if = "Option::is_none")]`; the frontend mirror is optional. It is written into
+`project.json` inside `.mlp` and loads back (tested at the common type and `.mlp` round-trip
+level). Older projects have no field and load as before; `schema_version` stays 1.
+
+**Toolpath ownership.** The planner and toolpath tests build a project with one object on Cut,
+Score or Fill, generate the moves, then change only `layer_id` (exactly what a reassignment does)
+and check that the old move kind is gone, the new one is present, and for the two outline
+operations that the drawn length is identical. The UI tests separately prove the split keeps
+every path exactly once.
+
+**Performance.** SVG grouping is one linear pass over the imported paths. Connectivity is built
+only when **Select connected** is pressed, O(paths + touching endpoints) with the grid hash,
+instead of a quadratic scan; nothing runs on pointer movement. Path reassignment touches only the
+selected objects and is O(paths moved).
+
+## Workflow correction (2026-12-08)
+
+`scripts/agent-status.ps1` reported `Task : (no agent/TASK.md)` although the file existed. The
+cause was in the shared parsers in `scripts/agent-common.ps1`: `Get-AgentTitle` only accepted a
+level-one `# heading`, and `Get-AgentField` only accepted `**Name:**`, while the current task file
+starts with a plain title line and uses `Status: IN PROGRESS`. The title was therefore null and
+the status script printed the same message it uses for a missing file.
+
+- `Get-AgentField` now reads `Name: value`, `- Name: value`, `**Name:** value` and
+  `**Name**: value`.
+- `Get-AgentTitle` keeps the heading first, then falls back to the first ordinary line, skipping
+  blank lines, headings, list items, table rows, HTML and known metadata fields.
+- New `Get-AgentTaskAssessment` distinguishes the four states: file missing, file present with
+  no title, title present with no status, and valid.
+- `agent-status.ps1` prints a different line for each state (it no longer says "no
+  agent/TASK.md" when the file exists) and its Next hint matches: create a task, fix the title,
+  add a Status line, or continue/hand off.
+- `agent/TASK.md` is marked `Status: COMPLETE` for this handoff, so the status now reads
+  `SVG colour import and path operation assignment [COMPLETE]`.
+- Regression test: `scripts/agent-workflow.test.mjs` runs `agent-status.ps1` against all four
+  states, the last one using the current plain-line structure (no `#` heading, plain `Status:`).
+
+The SVG implementation was not changed by this correction.
+
+## Follow-up UX correction (2026-12-08)
+
+Real-UI testing confirmed the colour preservation, grouping and Objects-panel reassignment, and
+found two usability problems.
+
+**1. Colour groups all started on Score.** `addObjects` now reads the group's dominant source
+colour and assigns it only when it is *exactly* a MakerLaser operation colour:
+`operationForSvgColour` in `lib/pathReassign.ts` compares (ignoring case) against Cut `#FF4D4D`,
+Score `#4D8DFF` and Engrave `#3DDC84` (the Fill layer) - the same values as
+`LayerKind::default_color()` and the layer colour constants. Every other colour, including one
+that is merely close (`#FF0000` against Cut), keeps the existing non-destructive **Score**
+default. There is deliberately no nearest-colour or hue mapping, so an arbitrary colour can
+never silently become a full-power Cut. The Objects panel still shows the SVG swatch separately
+from the layer dot.
+
+**2. Path picking was undiscoverable and unreliable.** Path selection is now an explicit mode
+(`pathMode` in the project store), entered by the new **Paths** button in the tool strip,
+**Select paths** in Properties, or Alt+click (kept as the shortcut). While the mode is on, a
+click on the canvas is hit-tested in plain TypeScript against the world-space outlines
+(`hitPath` in `lib/pathSelection.ts`): nearest path wins, exact overlaps pick the topmost, the
+tolerance is 8 screen pixels converted through the zoom, closed paths the SVG filled are also
+hittable from inside, transformed objects are tested in world millimetres, and locked objects
+are skipped. A plain click picks, Shift/Ctrl follows the existing additive convention, picked
+paths stay cyan, and Esc, V, Done or an Objects-list selection leaves the mode. **Select
+connected** and **Move to Cut / Score / Engrave** work from the pick and remain one undo step.
+The canvas hint and the Properties panel both explain the mode.
 
 ## Files changed
 
 | File | Change |
 |---|---|
-| `AGENTS.md` | New permanent agent rules |
-| `agent/README.md` | New workflow documentation |
-| `agent/TASK.md` | New current task (completed bootstrap example) |
-| `agent/REPORT.md` | New structured report |
-| `agent/HARDWARE_TEST.md` | New hardware checklist (NOT APPLICABLE here) |
-| `agent/VALIDATION.md` | Generated validation summary |
-| `agent/HISTORY.md` | New task-cycle index |
-| `agent/templates/task-template.md` | New task template |
-| `agent/templates/report-template.md` | New report template |
-| `agent/templates/hardware-test-template.md` | New hardware checklist template |
-| `scripts/agent-common.ps1` | New shared helpers |
-| `scripts/agent-verify.ps1` | New canonical validation |
-| `scripts/agent-status.ps1` | New read-only status summary |
-| `scripts/agent-new-task.ps1` | New task-cycle creator |
-| `scripts/agent-finish.ps1` | New handoff checks |
-| `scripts/agent-workflow.test.mjs` | New self-tests |
-| `package.json` | Added `agent:test` |
-| `.gitignore` | Ignore `agent/logs/` and atomic-write temp files |
-| `STATUS.md` | Handoff entry for this workflow |
-| `CONTRIBUTING.md` | Pointer to the agent workflow |
-| `docs/roadmap.md` | Backlog entry for phone job progress |
+| `packages/geometry/src/svg_paint.rs` | **New.** Inherited paint style, visibility rules, CSS colour parsing and normalisation, with tests |
+| `packages/geometry/src/svg_import.rs` | Resolves and records per-path paint through the tree, `use` and `symbol`; `SvgImportResult.path_paint`; colour tests |
+| `packages/geometry/src/lib.rs` | Exposes `svg_paint` |
+| `packages/common/src/objects.rs` | `PathPaint` type and optional `VectorData.path_paint`; serialisation tests |
+| `packages/common/src/lib.rs` | Re-exports `PathPaint` |
+| `apps/rust-core/src/commands/import_cmds.rs` | One object per colour group, `objects` response, grouping tests |
+| `packages/project/src/cam.rs` | Planner ownership test after a layer move |
+| `packages/project/src/toolpath.rs` | Cut -> Score -> Fill -> Cut ownership tests |
+| `packages/project/src/mlp.rs` | `.mlp` save/load of colour metadata |
+| `apps/desktop-ui/src/types/domain.ts` | `PathPaint`, `path_paint`, `ImportedArtwork.objects` |
+| `apps/desktop-ui/src/lib/pathSelection.ts` | **New.** Path refs, colour helpers, world paths, grid-hash connected paths |
+| `apps/desktop-ui/src/lib/pathReassign.ts` | **New.** Operation targets, layer factory, path moves/splits |
+| `apps/desktop-ui/src/state/projectStore.ts` | `pathSelection`, pick/connected/reassign/assign actions, `addObjects`, history clearing |
+| `apps/desktop-ui/src/lib/actions.ts` | Import adds all colour groups as one undo step |
+| `apps/desktop-ui/src/canvas/WorkspaceCanvas.tsx` | Alt+click path picking, cyan highlight, Transformer hidden during a pick, hint |
+| `apps/desktop-ui/src/components/PropertiesPanel.tsx` | SVG colour swatches, picked-path actions (Cut/Score/Engrave, Select connected, Clear), layer assignment |
+| `apps/desktop-ui/src/components/LayersPanel.tsx` | **Assign** moves picked paths |
+| `apps/desktop-ui/src/components/ToolsPanel.tsx` | **Paths** button to enter/leave path mode |
+| `apps/desktop-ui/tests/pathSelection.test.ts` | **New.** Connectivity and colour helpers |
+| `apps/desktop-ui/tests/pathReassign.test.ts` | **New.** Splitting, whole moves, refusals, targets, layer creation |
+| `apps/desktop-ui/tests/projectStore.test.ts` | Path pick, reassignment undo/redo, `addObjects`, save/reopen |
+| `docs/import.md`, `docs/canvas-interactions.md`, `docs/project-format.md`, `docs/api.md`, `docs/architecture.md`, `docs/user-guide.md` | Document the behaviour and format |
+| `scripts/agent-common.ps1` | Task title/status parsing and `Get-AgentTaskAssessment` |
+| `scripts/agent-status.ps1` | Distinguishes missing, untitled, unstated and valid tasks |
+| `scripts/agent-workflow.test.mjs` | Regression test for the four task states |
+| `agent/TASK.md` | Status marked COMPLETE for the handoff |
+| `CHANGELOG.md`, `STATUS.md` | Handoff entries |
 
 ## Tests added or changed
 
-- `scripts/agent-workflow.test.mjs` (13 tests, run by `npm run agent:test`): repository-root
-  resolution from another directory, preserved failing exit code, overall FAIL, ANSI-free and
-  useful Markdown, stale validation after a file change, unsafe task overwrite refusal, archive
-  preservation, dirty-tree branch refusal, incomplete report refusal, hardware PASS without rows,
-  `-Force` requiring a reason and never producing a hardware PASS, HARDWARE REQUIRED exit code,
-  quick-mode refusal, and the absence of destructive Git commands in the scripts.
+- `packages/geometry/src/svg_paint.rs`: equivalent colour forms, clamping, none/transparent,
+  currentColor and paint-server fallback, unknown names, default black fill, stroke+fill,
+  zero-width/transparent stroke, visibility, style precedence, units.
+- `packages/geometry/src/svg_import.rs`: two stroke colours, equivalent representations,
+  style-attribute colour, inherited group colour, `stroke="none"`, `fill="none"`, visible fill,
+  stroke+fill, black and white, no explicit colour, hidden/transparent paint, `use` inheritance.
+- `packages/common/src/objects.rs`: `path_paint` absent from old/plain JSON, round trip.
+- `apps/rust-core/src/commands/import_cmds.rs`: grouping order, fill-only joins its colour,
+  colourless group, missing paint entry, group names.
+- `packages/project/src/cam.rs`: object id moves from the Score operation to Cut.
+- `packages/project/src/toolpath.rs`: Cut -> Score, Score -> Fill, Fill -> Cut, old moves gone,
+  new moves present, same drawn length for outline operations.
+- `packages/project/src/mlp.rs`: `.mlp` save/load keeps `path_paint` and layer membership.
+- `apps/desktop-ui/tests/pathSelection.test.ts`: path identity, colour helpers, world transforms,
+  rectangle/chain connectivity, same-colour separation, 0.04 vs 0.06 mm tolerance, closed paths,
+  unknown start; plus hit testing on the four segments of a rectangle, disconnected same-colour
+  segments, nearest and exactly overlapping lines, transformed objects, zoom-scaled tolerance,
+  locked-object filtering, closing-line distance, and interior clicks on filled vs unfilled
+  closed shapes.
+- `apps/desktop-ui/tests/pathReassign.test.ts`: subset split with paint/nodes alignment, whole
+  object move, already-on-target no-op, no empty group, text/shape and Image-layer refusal, bad
+  indices, multi-target with no lost or duplicated path, layer reuse/creation; plus canonical
+  Cut/Score/Engrave colour mapping, case-insensitive matching, and unrelated or near colours not
+  being guessed.
+- `apps/desktop-ui/tests/projectStore.test.ts`: additive path picks, object select clears them,
+  one undo step for reassignment with undo/redo, `addObjects` as one step, save/reopen; plus
+  automatic Cut/Score/Engrave assignment of canonical colours (and Score for an unrelated one),
+  manual reassignment after an automatic import in one undo step, path-mode picking by canvas
+  point, additive toggle, Done returning to object selection, locked-object refusal,
+  transformed-object hits and normal selection leaving the mode.
+- `scripts/agent-workflow.test.mjs`: `agent-status.ps1` reports a missing TASK.md, an existing
+  file with no title, a title with no status, and the current plain-line structure as a valid
+  task (`SVG colour import and path operation assignment [COMPLETE]`); it never says the file is
+  missing when it exists.
 
 ## Validation commands and results
 
 | Command | Result |
 |---|---|
-| `scripts/agent-verify.ps1` (full) | PASS - 11/11 checks, 135.1 s |
-| `cargo fmt --all -- --check` | PASS |
-| `cargo check --workspace --all-targets --locked` | PASS |
-| `cargo test --workspace --no-fail-fast` | PASS - 619 Rust tests |
-| `cargo clippy --workspace --all-targets` | PASS (warnings reported, not failures) |
-| `npm run ui:typecheck` | PASS |
-| `npm run ui:test` | PASS - 68 files, 1402 tests |
-| `npm run ui:lint` | PASS |
-| `npm run ui:build` | PASS |
-| `npm run agent:test` | PASS - 13 tests |
-| `node scripts/check-docs.mjs` | PASS - 0 errors, 1 pre-existing warning |
-| `git diff --check` | PASS |
+| `scripts/agent-verify.ps1` (full), final run after the UX correction | **PASS** (11 checks, 157.3 s, 2026-12-08) |
+| `cargo test --workspace --no-fail-fast` | PASS (649 tests) |
+| `npm run ui:test` | PASS (70 files, 1448 tests) |
+| `npm run agent:test` | PASS (14 workflow tests) |
 
-Details are in `agent/VALIDATION.md`; raw logs are in `agent/logs/20261207-212559/`.
+The full run covered Rust format, check, tests and clippy; UI typecheck, tests, lint and build;
+the agent-workflow self-tests; the documentation check; and `git diff --check`. Details are in
+agent/VALIDATION.md; raw logs are in agent/logs/.
 
 ## Safety review
 
 - Machine control touched: NO
-- Stop / Alarm / Unlock / authentication / readiness / single connection weakened: NO
-- Laser output or motion affected: NO
+- Stop / Alarm / Unlock / authentication / readiness / single connection weakened: NO. No
+  machine, connection, send-API or safety code was changed.
+- Laser output or motion affected: NO for a given layer assignment. Reassignment only changes
+  which existing layer owns geometry, exactly like moving an object between layers by hand; all
+  output still goes through the existing planner, toolpath, safety and G-code pipeline with its
+  existing limits.
 - Hardware validation claimed: NO
-
-The workflow keeps hardware validation human: agents may prepare the checklist, only the user
-records results, and `agent-finish.ps1` refuses a PASS whose test rows are not PASS and a report
-that claims hardware PASS without those results.
 
 ## Required hardware tests
 
-None. The checklist is `agent/HARDWARE_TEST.md` and records NOT APPLICABLE because no
-machine-control or laser-output code changed.
+None. This build changes SVG import, vector selection and project operation assignment only.
+agent/HARDWARE_TEST.md records NOT APPLICABLE for that reason.
 
 ## Hardware validation status
 
-**NOT APPLICABLE**
+**NOT APPLICABLE** (no machine-control or laser behaviour changed; no hardware test performed
+or claimed).
 
 ## Known limitations
 
-- The scripts were validated on Windows PowerShell 5.1 in this environment. PowerShell 7
-  compatibility is by design and code review, not by an actual PowerShell 7 run here.
-- CI does not run `agent:test` by itself; the canonical agent validation runs it locally.
-- `agent-verify.ps1` discovers the standard Cargo/npm/docs/git checks. A future repository area
-  with a different command needs a line in `Get-DiscoveredChecks`.
-- The hardware gate trusts the user-edited checklist: a user could write PASS without testing.
-  The script can only enforce that the rows and the recorded-by field agree, not that the machine
-  was really used.
+- CSS `<style>` rules and class selectors are not resolved; only presentation attributes, the
+  `style` attribute and inherited values are. Gradient/pattern paints use only a `url(...)`
+  fallback colour; markers are ignored. Partial alpha is used to decide visibility but is not
+  blended, and uncommon named colours are treated as no colour.
+- A shape with both a visible stroke and fill is still imported once as its outline; both colours
+  are recorded but there is no separate fill geometry (unchanged import behaviour).
+- Connected selection treats every vertex of a closed outline as a connection point and the two
+  ends of an open path; it is computed on demand, not maintained as geometry is edited.
+- Path reassignment refuses text/shape objects that carry a `source`; a split object is plain
+  vector artwork. Layers are never deleted automatically, so an emptied layer stays until the
+  user removes it.
+- Path selection is a canvas gesture (Alt+click) with no path rows in the Objects list, and the
+  pick itself is not saved in the project (the colour metadata and layer assignment are).
+- No real-machine test was performed; none is required for this change.
 
 ## Git status
 
-Nothing was committed. At handoff:
+At handoff (nothing committed; branch unchanged):
 
 ```text
- M .gitignore
- M CONTRIBUTING.md
+ M CHANGELOG.md
  M STATUS.md
- M docs/roadmap.md
- M package.json
-?? AGENTS.md
-?? agent/
-?? scripts/agent-common.ps1
-?? scripts/agent-finish.ps1
-?? scripts/agent-new-task.ps1
-?? scripts/agent-status.ps1
-?? scripts/agent-verify.ps1
-?? scripts/agent-workflow.test.mjs
+ M agent/HARDWARE_TEST.md
+ M agent/HISTORY.md
+ M agent/REPORT.md
+ M agent/TASK.md
+ M agent/VALIDATION.md
+ M scripts/agent-common.ps1
+ M scripts/agent-status.ps1
+ M scripts/agent-workflow.test.mjs
+ M apps/desktop-ui/src/canvas/WorkspaceCanvas.tsx
+ M apps/desktop-ui/src/components/LayersPanel.tsx
+ M apps/desktop-ui/src/components/PropertiesPanel.tsx
+ M apps/desktop-ui/src/components/ToolsPanel.tsx
+ M apps/desktop-ui/src/lib/actions.ts
+ M apps/desktop-ui/src/state/projectStore.ts
+ M apps/desktop-ui/src/types/domain.ts
+ M apps/desktop-ui/tests/projectStore.test.ts
+ M apps/rust-core/src/commands/import_cmds.rs
+ M docs/api.md
+ M docs/architecture.md
+ M docs/canvas-interactions.md
+ M docs/import.md
+ M docs/project-format.md
+ M docs/user-guide.md
+ M packages/common/src/lib.rs
+ M packages/common/src/objects.rs
+ M packages/geometry/src/lib.rs
+ M packages/geometry/src/svg_import.rs
+ M packages/project/src/cam.rs
+ M packages/project/src/mlp.rs
+ M packages/project/src/toolpath.rs
+?? agent/history/
+?? apps/desktop-ui/src/lib/pathReassign.ts
+?? apps/desktop-ui/src/lib/pathSelection.ts
+?? apps/desktop-ui/tests/pathReassign.test.ts
+?? apps/desktop-ui/tests/pathSelection.test.ts
+?? packages/geometry/src/svg_paint.rs
 ```
-
-`git diff --stat` for tracked files:
-
-```text
- .gitignore      |  5 +++++
- CONTRIBUTING.md |  6 ++++++
- STATUS.md       | 21 +++++++++++++++++++++
- docs/roadmap.md |  4 ++++
- package.json    |  3 ++-
- 5 files changed, 38 insertions(+), 1 deletion(-)
-```
-
-The untracked files above are not in `git diff --stat`.
 
 ## Recommended next step
 
-Review the new files, then commit and push manually after CI is green:
-
-```powershell
-.\scripts\agent-verify.ps1
-.\scripts\agent-status.ps1
-.\scripts\agent-finish.ps1
-git add -A
-git commit -m "Add agent-assisted development workflow"
-git push -u origin HEAD
-```
+Review the diff and try it in `npm run dev`: import a multi-colour SVG, check that each colour is
+its own object with a swatch and that an exact operation colour starts on its operation, press
+**Paths** (or Alt+click a path), click paths at a couple of zoom levels, Shift/Ctrl-add one, press
+**Select connected**, move the pick to Cut, Score and Engrave, undo and redo, press Esc, then save
+and reopen. Then commit and merge on `svg-colour-import` following the project's normal Git
+workflow.

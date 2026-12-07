@@ -70,25 +70,71 @@ function Write-AgentTextFileAtomic {
 }
 
 function Get-AgentField {
-    # Reads "- **Name:** value" from Markdown. Returns $null when the field is absent.
+    # Reads a Markdown field line: "- **Name:** value", "Name: value" or "- Name: value".
+    # Returns $null when the field is absent.
     param(
         [AllowNull()][string]$Text,
         [Parameter(Mandatory = $true)][string]$Name
     )
     if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-    $pattern = '(?im)^\s*(?:[-*]\s*)?\*\*' + [regex]::Escape($Name) + ':\*\*\s*(.*?)\s*$'
+    # The colon may be inside the bold ("**Status:** value"), outside it ("**Status**: value")
+    # or there may be no bold at all ("Status: value").
+    $pattern = '(?im)^\s*(?:[-*+]\s*)?(?:\*\*)?' + [regex]::Escape($Name) + '(?::\*\*|\*\*:|\:)\s*(.*?)\s*$'
     $match = [regex]::Match($Text, $pattern)
-    if ($match.Success) { return $match.Groups[1].Value.Trim() }
+    if ($match.Success) {
+        $value = $match.Groups[1].Value.Trim()
+        # "**Status:** **COMPLETE**" reads the same as "**Status:** COMPLETE".
+        $bold = [regex]::Match($value, '^\*\*(.+?)\*\*$')
+        if ($bold.Success) { $value = $bold.Groups[1].Value.Trim() }
+        return $value
+    }
     return $null
 }
 
 function Get-AgentTitle {
-    # The first level-one heading, used as the task title.
+    # The task title: the first level-one heading, or, when the document has no heading, its
+    # first ordinary line. The task files are sometimes written without the template's "#"
+    # (the SVG colour task starts with a plain title line), and that must not look like a
+    # missing file.
     param([AllowNull()][string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
     $match = [regex]::Match($Text, '(?m)^#\s+(.+?)\s*$')
     if ($match.Success) { return $match.Groups[1].Value.Trim() }
+    foreach ($line in ($Text -split "`r?`n")) {
+        $candidate = $line.Trim()
+        if ($candidate -eq '' -or $candidate -eq '---') { continue }
+        if ($candidate -match '^[#<|]') { continue }
+        if ($candidate -match '^[-*+]\s') { continue }
+        # A metadata line, not a title ("Status: IN PROGRESS", "Created: ...", ...).
+        if ($candidate -match '^(?i:status|created|branch|base commit|owner|title|task)\s*:') { continue }
+        return $candidate
+    }
     return $null
+}
+
+function Get-AgentTaskAssessment {
+    # Four states, so a status line can tell a missing file from an unreadable one:
+    #   missing  - no agent/TASK.md at all
+    #   untitled - the file exists but no title could be read
+    #   unstated - a title, but no Status field
+    #   valid    - title and status
+    # Deliberately untyped: a [string] parameter turns $null (no file) into "" (empty file).
+    param([AllowNull()]$Text)
+    $exists = ($null -ne $Text)
+    $title = Get-AgentTitle -Text $Text
+    $status = Get-AgentField -Text $Text -Name 'Status'
+    $state = 'missing'
+    if ($exists) {
+        if ([string]::IsNullOrWhiteSpace($title)) { $state = 'untitled' }
+        elseif ([string]::IsNullOrWhiteSpace($status)) { $state = 'unstated' }
+        else { $state = 'valid' }
+    }
+    return [pscustomobject]@{
+        Exists = $exists
+        Title  = $title
+        Status = $status
+        State  = $state
+    }
 }
 
 function Get-AgentSectionText {

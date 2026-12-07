@@ -24,7 +24,7 @@ the table below and reports any that are missing or no longer exist.
 | `save_project_as` / `save_project` | `path` / – | path | Atomic; `.mlp` appended if missing |
 | `open_project` | `path` | `ProjectFile` | Also loads image assets |
 | `project_file_path` | | `string \| null` | |
-| `import_artwork` | `path`, `zIndex` | `{ object, warnings }` | `.svg .dxf .png .jpg .jpeg .bmp` |
+| `import_artwork` | `path`, `zIndex` | `{ objects, warnings }` (one object per SVG colour group; one for DXF and pictures) | `.svg .dxf .png .jpg .jpeg .bmp` |
 | `get_image_data_url` | `assetId` | `string \| null` | For the canvas |
 | `raster_preview` | `assetId`, `params`, `maxDim` | PNG data URL | Dithered preview |
 | `generate_gcode` | | `GenerateResponse` | Segments, stats, safety, warnings, estimate |

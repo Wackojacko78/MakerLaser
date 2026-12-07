@@ -13,11 +13,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use makerlaser_common::{Path2D, Point2, Transform2D};
+use makerlaser_common::{Path2D, PathPaint, Point2, Transform2D};
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
 
 use crate::bezier::{arc_points, flatten_cubic_bezier, flatten_quadratic_bezier, flatten_svg_arc};
 use crate::error::{GeometryError, Result};
+use crate::svg_paint::PaintStyle;
 
 /// Target flattening accuracy in millimetres.
 const FLATTEN_TOLERANCE_MM: f64 = 0.02;
@@ -27,6 +28,9 @@ const CSS_PX_PER_INCH: f64 = 96.0;
 #[derive(Debug, Clone, Default)]
 pub struct SvgImportResult {
     pub paths: Vec<Path2D>,
+    /// The effective paint of each path, in the same order as `paths`. An empty paint means
+    /// the element was drawn with no visible stroke or fill (or an unsupported paint).
+    pub path_paint: Vec<PathPaint>,
     pub warnings: Vec<String>,
 }
 
@@ -34,6 +38,7 @@ struct Ctx<'a, 'input: 'a> {
     /// Flattening tolerance expressed in SVG user units.
     tol: f64,
     paths: Vec<Path2D>,
+    path_paint: Vec<PathPaint>,
     warnings: BTreeSet<String>,
     /// Every element that has an `id`, for `<use>` to find what it points at.
     ids: HashMap<&'a str, Node<'a, 'input>>,
@@ -66,12 +71,18 @@ pub fn parse_svg(content: &str) -> Result<SvgImportResult> {
     let mut ctx = Ctx {
         tol: (FLATTEN_TOLERANCE_MM / view.mm_per_unit).clamp(1e-9, 1e9),
         paths: Vec::new(),
+        path_paint: Vec::new(),
         warnings: BTreeSet::new(),
         ids: collect_ids(&doc),
         active: Vec::new(),
         uses: 0,
     };
-    walk(root, Transform2D::IDENTITY, &mut ctx)?;
+    walk(
+        root,
+        Transform2D::IDENTITY,
+        &PaintStyle::default(),
+        &mut ctx,
+    )?;
 
     let to_mm = Transform2D::translate(-view.min_x, -view.min_y)
         .then(&Transform2D::scale(view.mm_per_unit, view.mm_per_unit));
@@ -82,6 +93,7 @@ pub fn parse_svg(content: &str) -> Result<SvgImportResult> {
         .collect();
     Ok(SvgImportResult {
         paths,
+        path_paint: ctx.path_paint,
         warnings: ctx.warnings.into_iter().collect(),
     })
 }
@@ -148,10 +160,20 @@ fn is_hidden(node: &Node) -> bool {
         .unwrap_or(false)
 }
 
-fn walk(node: Node, parent: Transform2D, ctx: &mut Ctx) -> Result<()> {
+fn walk(node: Node, parent: Transform2D, parent_style: &PaintStyle, ctx: &mut Ctx) -> Result<()> {
     if !node.is_element() || is_hidden(&node) {
         return Ok(());
     }
+    // The style this element and its children inherit: the parent's, overridden by this
+    // element's presentation attributes and then its `style` attribute (CSS order).
+    let mut style = parent_style.clone();
+    for attribute in node.attributes() {
+        style.apply(attribute.name(), attribute.value());
+    }
+    if let Some(css) = node.attribute("style") {
+        style.apply_style(css);
+    }
+    let paint = style.effective_paint();
     // A child's own transform is applied first, then its ancestors'.
     let local = node
         .attribute("transform")
@@ -163,20 +185,20 @@ fn walk(node: Node, parent: Transform2D, ctx: &mut Ctx) -> Result<()> {
     match node.tag_name().name() {
         "svg" | "g" | "a" | "switch" => {
             for child in node.children() {
-                walk(child, t, ctx)?;
+                walk(child, t, &style, ctx)?;
             }
         }
-        "line" => push(ctx, parse_line(&node), &t),
-        "polyline" => push(ctx, parse_poly(&node, false), &t),
-        "polygon" => push(ctx, parse_poly(&node, true), &t),
-        "rect" => push(ctx, parse_rect(&node, tol), &t),
-        "circle" => push(ctx, parse_ellipse(&node, true, tol), &t),
-        "ellipse" => push(ctx, parse_ellipse(&node, false, tol), &t),
+        "line" => push(ctx, parse_line(&node), &t, &paint),
+        "polyline" => push(ctx, parse_poly(&node, false), &t, &paint),
+        "polygon" => push(ctx, parse_poly(&node, true), &t, &paint),
+        "rect" => push(ctx, parse_rect(&node, tol), &t, &paint),
+        "circle" => push(ctx, parse_ellipse(&node, true, tol), &t, &paint),
+        "ellipse" => push(ctx, parse_ellipse(&node, false, tol), &t, &paint),
         "path" => {
             if let Some(d) = node.attribute("d") {
                 let subpaths = parse_path_data(d, tol)?;
                 for sp in subpaths {
-                    push(ctx, Some(sp), &t);
+                    push(ctx, Some(sp), &t, &paint);
                 }
             }
         }
@@ -191,7 +213,7 @@ fn walk(node: Node, parent: Transform2D, ctx: &mut Ctx) -> Result<()> {
                     .to_string(),
             );
         }
-        "use" => expand_use(&node, t, ctx)?,
+        "use" => expand_use(&node, t, &style, ctx)?,
         // Non-rendering or definition-only content.
         "defs" | "clipPath" | "mask" | "symbol" | "pattern" | "marker" | "metadata" | "title"
         | "desc" | "style" | "script" | "linearGradient" | "radialGradient" | "filter"
@@ -262,7 +284,7 @@ fn symbol_view(symbol: &Node, use_node: &Node) -> Transform2D {
 
 /// Draws a copy of the element a `<use>` points at. `t` is the transform of the `<use>` itself
 /// (its own `transform` and its ancestors'); `x` and `y` move the copy before that.
-fn expand_use(node: &Node, t: Transform2D, ctx: &mut Ctx) -> Result<()> {
+fn expand_use(node: &Node, t: Transform2D, style: &PaintStyle, ctx: &mut Ctx) -> Result<()> {
     let Some(id) = href_of(node).and_then(|href| href.trim().strip_prefix('#')) else {
         ctx.warnings.insert(
             "A <use> that does not point at an element in this file was skipped.".to_string(),
@@ -296,23 +318,33 @@ fn expand_use(node: &Node, t: Transform2D, ctx: &mut Ctx) -> Result<()> {
     ctx.active.push(target.id());
     let outcome = if target.tag_name().name() == "symbol" {
         let content = symbol_view(&target, node).then(&placed);
+        // A symbol is not walked itself (its viewBox is handled above), so its own paint
+        // properties are applied here before its children.
+        let mut symbol_style = style.clone();
+        for attribute in target.attributes() {
+            symbol_style.apply(attribute.name(), attribute.value());
+        }
+        if let Some(css) = target.attribute("style") {
+            symbol_style.apply_style(css);
+        }
         target
             .children()
-            .try_for_each(|child| walk(child, content, ctx))
+            .try_for_each(|child| walk(child, content, &symbol_style, ctx))
     } else {
-        walk(target, placed, ctx)
+        walk(target, placed, style, ctx)
     };
     ctx.active.pop();
     outcome
 }
 
-fn push(ctx: &mut Ctx, path: Option<Path2D>, t: &Transform2D) {
+fn push(ctx: &mut Ctx, path: Option<Path2D>, t: &Transform2D, paint: &PathPaint) {
     if let Some(p) = path {
         let mut p = p.transformed(t);
         p.dedup(1e-9);
         let min_points = if p.closed { 3 } else { 2 };
         if p.points.len() >= min_points && p.points.iter().all(|q| q.is_finite()) {
             ctx.paths.push(p);
+            ctx.path_paint.push(paint.clone());
         }
     }
 }
@@ -1157,5 +1189,129 @@ mod tests {
     #[test]
     fn non_svg_root_is_rejected() {
         assert!(parse_svg("<html/>").is_err());
+    }
+
+    // ---- colour metadata --------------------------------------------------------------
+
+    fn paint_of(body: &str) -> Vec<PathPaint> {
+        let r = parse_svg(&svg(body)).unwrap();
+        assert_eq!(r.path_paint.len(), r.paths.len(), "one paint per path");
+        r.path_paint
+    }
+
+    fn one(body: &str) -> PathPaint {
+        let mut paints = paint_of(body);
+        assert_eq!(paints.len(), 1, "{paints:?}");
+        paints.remove(0)
+    }
+
+    #[test]
+    fn two_different_stroke_colours_stay_distinct() {
+        let paints = paint_of(
+            r##"<line x1="0" y1="0" x2="5" y2="0" stroke="#ff0000"/>
+               <line x1="0" y1="5" x2="5" y2="5" stroke="#00ff00"/>"##,
+        );
+        assert_eq!(paints.len(), 2);
+        assert_eq!(paints[0].stroke.as_deref(), Some("#FF0000"));
+        assert_eq!(paints[1].stroke.as_deref(), Some("#00FF00"));
+    }
+
+    #[test]
+    fn equivalent_colour_representations_normalise_to_one_value() {
+        let paints = paint_of(
+            r##"<line x1="0" y1="0" x2="1" y2="0" stroke="#f00"/>
+                <line x1="0" y1="1" x2="1" y2="1" stroke="red"/>
+                <line x1="0" y1="2" x2="1" y2="2" stroke="rgb(255,0,0)"/>
+                <line x1="0" y1="3" x2="1" y2="3" style="stroke:#FF0000"/>
+                <line x1="0" y1="4" x2="1" y2="4" stroke="hsl(0,100%,50%)"/>"##,
+        );
+        for paint in &paints {
+            assert_eq!(paint.stroke.as_deref(), Some("#FF0000"), "{paints:?}");
+        }
+    }
+
+    #[test]
+    fn a_style_attribute_sets_the_colour() {
+        let paint = one(r#"<rect width="5" height="5" style="fill:#123456; stroke: none"/>"#);
+        assert_eq!(paint.fill.as_deref(), Some("#123456"));
+        assert_eq!(paint.stroke, None);
+    }
+
+    #[test]
+    fn colour_is_inherited_from_a_group_and_overridden_by_the_child() {
+        let paints = paint_of(
+            r##"<g stroke="#0000ff" fill="none">
+                 <line x1="0" y1="0" x2="1" y2="0"/>
+                 <line x1="0" y1="1" x2="1" y2="1" stroke="#ff0000"/>
+               </g>"##,
+        );
+        assert_eq!(paints[0].stroke.as_deref(), Some("#0000FF"));
+        assert_eq!(paints[1].stroke.as_deref(), Some("#FF0000"));
+        assert_eq!(paints[0].fill, None, "fill none is inherited");
+    }
+
+    #[test]
+    fn stroke_none_keeps_only_the_fill_and_fill_none_keeps_only_the_stroke() {
+        let filled = one(r##"<rect width="5" height="5" fill="#00ff00" stroke="none"/>"##);
+        assert_eq!(filled.stroke, None);
+        assert_eq!(filled.fill.as_deref(), Some("#00FF00"));
+        let stroked = one(r##"<rect width="5" height="5" fill="none" stroke="#00ff00"/>"##);
+        assert_eq!(stroked.stroke.as_deref(), Some("#00FF00"));
+        assert_eq!(stroked.fill, None);
+    }
+
+    #[test]
+    fn a_visible_fill_and_a_visible_stroke_are_both_recorded() {
+        let paint = one(r##"<rect width="5" height="5" fill="#00ff00" stroke="#ff0000"/>"##);
+        assert_eq!(paint.fill.as_deref(), Some("#00FF00"));
+        assert_eq!(paint.stroke.as_deref(), Some("#FF0000"));
+        assert_eq!(paint.group_color(), Some("#FF0000"));
+    }
+
+    #[test]
+    fn black_and_white_geometry_keep_their_colours() {
+        let paints = paint_of(
+            r##"<rect width="5" height="5"/>
+                <rect width="5" height="5" fill="#ffffff"/>"##,
+        );
+        assert_eq!(
+            paints[0].fill.as_deref(),
+            Some("#000000"),
+            "SVG's default fill is black"
+        );
+        assert_eq!(paints[1].fill.as_deref(), Some("#FFFFFF"));
+    }
+
+    #[test]
+    fn an_svg_with_no_explicit_colour_still_imports() {
+        let r = parse_svg(&svg(r#"<rect width="5" height="5"/>"#)).unwrap();
+        assert_eq!(r.paths.len(), 1);
+        assert_eq!(
+            r.path_paint,
+            vec![PathPaint {
+                stroke: None,
+                fill: Some("#000000".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_hidden_or_fully_transparent_paint_is_not_recorded() {
+        let hidden = one(r#"<rect width="5" height="5" stroke="red" visibility="hidden"/>"#);
+        assert!(hidden.is_empty(), "{hidden:?}");
+        let transparent =
+            one(r#"<rect width="5" height="5" stroke="red" fill="blue" opacity="0"/>"#);
+        assert!(transparent.is_empty(), "{transparent:?}");
+        let zero_width = one(r#"<rect width="5" height="5" stroke="red" stroke-width="0"/>"#);
+        assert_eq!(zero_width.stroke, None);
+    }
+
+    #[test]
+    fn a_use_inherits_the_paint_of_where_it_is_placed() {
+        let body = r##"<defs><rect id="r" width="5" height="5"/></defs>
+            <g stroke="#ff0000" fill="none"><use href="#r"/></g>"##;
+        let paint = one(body);
+        assert_eq!(paint.stroke.as_deref(), Some("#FF0000"));
+        assert_eq!(paint.fill, None);
     }
 }

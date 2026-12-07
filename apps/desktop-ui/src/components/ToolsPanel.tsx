@@ -26,6 +26,7 @@ export function ToolsPanel() {
   const drawTool = useEditStore((s) => s.tool);
   const setDrawTool = useEditStore((s) => s.setTool);
   const nodeMode = useNodeEditStore((s) => s.editingId !== null);
+  const pathMode = useProjectStore((s) => s.pathMode);
 
   // Measure and the drawing tools exclude each other (pressing M while a drawing tool is picked).
   useEffect(() => {
@@ -86,6 +87,21 @@ export function ToolsPanel() {
       >
         <span className="glyph">◇</span>
         <small>Nodes</small>
+      </button>
+      <button
+        className={pathMode ? 'tool active' : 'tool'}
+        title="Paths: click individual paths on the picture to pick them. Shift or Ctrl adds. Esc finishes. Alt+click is the shortcut."
+        onClick={() => {
+          setTool('select');
+          setDrawTool(null);
+          leaveNodeEdit();
+          const store = useProjectStore.getState();
+          if (store.pathMode) store.exitPathMode();
+          else store.enterPathMode();
+        }}
+      >
+        <span className="glyph">⌁</span>
+        <small>Paths</small>
       </button>
       {DRAW_TOOLS.map((t) => (
         <button

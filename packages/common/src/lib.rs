@@ -15,7 +15,7 @@ pub use layers::{Layer, LayerKind};
 pub use machine::{ControllerKind, MachineOrigin, MachineProfile};
 pub use material::{MaterialLibrary, MaterialPreset};
 pub use nodes::{Handle, NodeMode, NodePath, PathNode};
-pub use objects::{ImageData, ImageFormat, ObjectKind, VectorData, WorkspaceObject};
+pub use objects::{ImageData, ImageFormat, ObjectKind, PathPaint, VectorData, WorkspaceObject};
 pub use operations::{
     CutOperation, CutOrderStrategy, DitherAlgorithm, FillOperation, FillPattern, LaserOperation,
     RasterOperation, RasterPowerMode, ScanDirection, ScoreOperation,

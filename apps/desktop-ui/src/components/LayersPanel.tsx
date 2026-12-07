@@ -88,6 +88,8 @@ function LayerCard({
   const project = useProjectStore((s) => s.project);
   const mutate = useProjectStore((s) => s.mutate);
   const selected = useProjectStore((s) => s.selected);
+  const pathSelection = useProjectStore((s) => s.pathSelection);
+  const assignPathsToLayer = useProjectStore((s) => s.assignPathsToLayer);
   const [presetName, setPresetName] = useState('');
   const notify = useNoticeStore((s) => s.show);
 
@@ -110,10 +112,17 @@ function LayerCard({
   const activePreset = findMatchingPreset(layer, presets, airSupported);
   const firstImage = objects.find((o) => o.kind.type === 'image');
   const lockState = layerLockState(project.objects, layer.id);
-  const assign = () =>
+  const assign = () => {
+    // A path pick moves only those paths (splitting their object if needed); otherwise the
+    // whole selected objects move.
+    if (pathSelection.length > 0) {
+      assignPathsToLayer(layer.id);
+      return;
+    }
     mutate((p) => {
       for (const o of p.objects) if (selected.includes(o.id)) o.layer_id = layer.id;
     });
+  };
 
   return (
     <details
@@ -190,8 +199,8 @@ function LayerCard({
         </button>
         <button
           className="mini"
-          disabled={selected.length === 0}
-          title="Move the selected artwork to this layer"
+          disabled={selected.length === 0 && pathSelection.length === 0}
+          title="Move the selected artwork (or picked paths) to this layer"
           onClick={(e) => {
             e.preventDefault();
             assign();

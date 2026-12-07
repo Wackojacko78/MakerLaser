@@ -91,7 +91,8 @@ start if it no longer matches.
 * **Logic** is plain TypeScript in `src/lib`, with no React, Konva or Tauri imports, so Vitest runs
   it directly: `transform.ts`, `shapes.ts`, `inlineEdit.ts` (the drawing gesture and the size
   boxes), `objectEdit.ts`, `textSettle.ts` (waits for a font to load before text is drawn),
-  `fonts.ts` and `bundledFonts.ts`, `measure.ts`, `toolShortcuts.ts`, `previewOptions.ts` and more.
+  `fonts.ts` and `bundledFonts.ts`, `measure.ts`, `toolShortcuts.ts`, `previewOptions.ts`,
+  `pathSelection.ts` and `pathReassign.ts`, and more.
   Components in `src/components` and `src/canvas` stay thin. This is a rule (CONTRIBUTING.md), and it
   is why most of the front end is covered by tests.
 * **The canvas:** `WorkspaceCanvas.tsx` handles the mouse (select, pan, draw), `CanvasEditor.tsx` is
@@ -107,6 +108,23 @@ outlines and the source and keeps the object's place, rotation, layer and stacki
 Text is drawn on an off-screen canvas and traced into outlines in the browser (`textRender.ts`,
 `textTrace.ts`), which is why a built-in font has to be loaded before it is drawn (`fontLoad.ts`,
 `textSettle.ts`).
+
+## Imported SVG colours and path assignment
+
+`packages/geometry/src/svg_import.rs` resolves each drawn shape's effective `stroke` and `fill`
+(inherited attributes, the `style` attribute, `currentColor`, opacity and stroke width) with the
+pure colour code in `svg_paint.rs`. `apps/rust-core/src/commands/import_cmds.rs` then makes one
+`WorkspaceObject` per distinct colour. The colour is optional `path_paint` metadata on
+`VectorData`: it is never read by the planner or G-code, only shown and used for grouping.
+Picking an individual path (`lib/pathSelection.ts`) and moving it between Cut, Score and
+Engrave (`lib/pathReassign.ts`) works on the existing layer model instead of a second operation
+system: a partial move splits the object and puts the moved paths on the target layer, a move of
+every path changes the object's own layer, and the whole change is one store mutation (one undo
+step). Path selection is an explicit mode in the project store: while it is on, a canvas click is
+hit-tested against the world-space outlines in plain TypeScript (`hitPath`, nearest wins, ties go
+to the topmost) with a tolerance of 8 screen pixels converted through the zoom, so the result does
+not depend on Konva's per-line hit graph and is unit-tested without a browser. Alt+click is the
+shortcut into the same mode; Esc, V or Done leaves it.
 
 ## Settings that shape the toolpath
 

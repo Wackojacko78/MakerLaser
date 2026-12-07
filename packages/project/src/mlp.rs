@@ -160,6 +160,38 @@ mod tests {
     }
 
     #[test]
+    fn imported_colour_metadata_survives_save_and_load() {
+        use makerlaser_common::{ObjectKind, Path2D, PathPaint, Point2};
+        let mut p = ProjectFile::new("Colours", MachineProfile::tts55_pro());
+        let mut o = WorkspaceObject::new_vector(
+            "logo",
+            vec![Path2D::new(
+                vec![Point2::new(0.0, 0.0), Point2::new(5.0, 0.0)],
+                false,
+            )],
+            0,
+        );
+        o.layer_id = Some(p.layers[1].id);
+        if let ObjectKind::Vector(v) = &mut o.kind {
+            v.path_paint = Some(vec![PathPaint {
+                stroke: Some("#FF0000".into()),
+                fill: None,
+            }]);
+        }
+        p.objects.push(o);
+
+        let path = temp_file("paint");
+        save_project(&path, &p, &HashMap::new()).unwrap();
+        let (loaded, _) = load_project(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(loaded, p);
+        assert!(matches!(
+            &loaded.objects[0].kind,
+            ObjectKind::Vector(v) if v.path_paint == Some(vec![PathPaint { stroke: Some("#FF0000".into()), fill: None }])
+        ));
+    }
+
+    #[test]
     fn saving_leaves_no_temporary_file_behind() {
         let (project, _) = project_with_image();
         let path = temp_file("tmp");

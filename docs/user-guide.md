@@ -108,13 +108,15 @@ tick it again. Drag the **≡** handle at the top of a layer to move it in the l
 own order a layer can go anywhere, and in the automatic order only layers of the same type swap
 places. The arrows still work.
 
+**Imported SVG colours.** An imported SVG becomes one object per visible colour, each named with its colour. When a colour is exactly an operation colour - **Cut** `#FF4D4D`, **Score** `#4D8DFF` or **Engrave (Fill)** `#3DDC84`, the colours of the default layers - that group starts on that operation's layer. Any other colour starts on **Score**, the non-destructive layer: MakerLaser does not guess an operation from a colour that is merely similar. The original SVG colour stays shown next to the object in the Objects panel whatever layer it is on. To work on part of a group, press **Paths** in the tool strip (or Alt+click a path): click paths on the picture, Shift or Ctrl adds, then use **Move to Cut / Score / Engrave** or **Select connected** in Properties; **Esc** or **Done** finishes.
+
 **Image layers.** **Threshold** (0 to 255, 128 is the middle) is the grey level where a pixel turns
 black (burned) or white; with the dither set to Threshold it is a plain cut-off. **Sharpen** (0 to
 100, 0 is off) brings out edges after brightness, contrast and gamma. Neither changes your picture
 file. The small preview in the Layers panel is made at a lower resolution than the real engraving, so
 judge sharpening on a scrap test.
 
-Select objects and press **Assign** on a layer to move them to it. Each layer has a list of
+Select objects and press **Assign** on a layer to move them to it (with paths picked in path mode, it moves only those paths). Each layer has a list of
 **material presets** that fill in speed, power and passes. They are conservative starting points,
 not tuned values: **test on scrap**. The **Material library** panel creates, edits, imports and
 exports presets. A preset made with **Save these settings as a preset** also remembers what the layer type adds to speed, power and passes: **Overscan** (Fill and Image), **Outline** (Fill), **Ramp** (Score), **Tab width** and **Tab spacing** (Cut), and **Threshold** and **Sharpen** (Image). Applying it sets them too, and the line under the preset list says what the preset sets. The built-in starter presets set none of them, because the right tab width depends on the material: set it on a Cut layer and save a preset.

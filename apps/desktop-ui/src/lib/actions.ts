@@ -79,9 +79,10 @@ export async function importPaths(paths: string[]): Promise<void> {
     try {
       const store = useProjectStore.getState();
       const imported = await api.importArtwork(path, store.nextZIndex());
-      store.addObject(imported.object);
+      store.addObjects(imported.objects);
       if (imported.warnings.length > 0) {
-        notify('warning', `${imported.object.name}: ${imported.warnings.join(' ')}`);
+        const name = imported.objects[0]?.name ?? 'Import';
+        notify('warning', `${name}: ${imported.warnings.join(' ')}`);
       }
     } catch (e) {
       notify('error', errorMessage(e));
