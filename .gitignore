@@ -27,5 +27,10 @@ verification.log
 .env.local
 *.mlp.tmp
 
+# Agent workflow: raw validation logs and half-written documents are transient.
+# The templates and the current workflow documents in agent/ stay tracked.
+agent/logs/
+agent/**/*.tmp
+
 add-*.mjs
 apply-*.mjs

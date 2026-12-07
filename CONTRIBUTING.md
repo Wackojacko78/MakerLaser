@@ -58,6 +58,12 @@ node scripts/check-docs.mjs
 `npm run verify` does the first three. CI fails a push whose Rust is not formatted, so run
 `cargo fmt --all` last, after any edit to a `.rs` file.
 
+## Agent-assisted work
+
+`AGENTS.md` holds the permanent rules for AI agents, and `agent/README.md` documents the file-based
+task cycle (task, validation, report and hardware checklist). Agents run
+`scripts/agent-verify.ps1`; they do not commit, push, merge or change branches.
+
 ## Documentation
 
 When behaviour changes, change the matching document in the same branch, and add a line under

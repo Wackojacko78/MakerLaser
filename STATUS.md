@@ -1,5 +1,26 @@
 # MakerLaser: where we are up to
 
+## 2026-12-07: agent-assisted development workflow
+
+- Branch `agent-workflow`, HEAD `dbc32d8`, plus uncommitted work. This is repository automation,
+  not a product change.
+- Added permanent agent rules in `AGENTS.md` and a file-based task cycle in `agent/`: the current
+  TASK, REPORT, HARDWARE_TEST and generated VALIDATION, a HISTORY index, archived cycles under
+  `agent/history/`, and templates. Raw logs go to the git-ignored `agent/logs/`.
+- Added `scripts/agent-new-task.ps1` (archives the old cycle, never deletes it),
+  `scripts/agent-verify.ps1` (the canonical read-only validation), `scripts/agent-status.ps1`
+  (read-only summary) and `scripts/agent-finish.ps1` (handoff gates).
+- `agent-verify.ps1` discovers the real Cargo, npm, docs and git checks and keeps every exit code
+  and duration. It writes `agent/VALIDATION.md` atomically and never installs, updates Cargo or
+  formats. Full mode is the handoff default; `-Quick` is development-only.
+- `agent-finish.ps1` refuses stale validation (working-tree fingerprint), incomplete reports and
+  unperformed hardware tests. It prints suggested Git commands but never commits, pushes, merges
+  or changes branches. Hardware results stay in `agent/HARDWARE_TEST.md` for the user to record.
+- The workflow has self-tests: `scripts/agent-workflow.test.mjs` (`npm run agent:test`).
+- Backlog only, not implemented: phone job progress (percentage, elapsed, remaining, pass count,
+  honest pause/resume/stop/reconnect) is in `docs/roadmap.md`. It must come from the desktop-owned
+  execution state, never from FluidNC head position.
+
 ## LATEST (2026-12-07, late): frame status freshness and 3 mm MDF defaults
 
 - Branch `fluidnc-discovery`, HEAD `fd26161`, plus uncommitted work. The owner's hardware report:
