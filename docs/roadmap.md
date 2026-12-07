@@ -46,6 +46,10 @@ Since 0.1.0:
 
 ## Soon
 
+* **Phone job progress.** The phone remote should show percentage complete, elapsed time,
+  estimated remaining time, and the current pass and total passes when available. It must handle
+  pause, resume, stop and reconnect honestly, and derive progress from the desktop-owned execution
+  state, never from FluidNC's head position.
 * **Network connections, next part.** WebSocket and Telnet (FluidNC) connect now (docs/connection.md).
   Next: send a job to the controller's SD card, and a phone page to frame and start it beside the laser.
 * **Import what is still skipped:** SVG `text`, `image` and `clipPath`; DXF `TEXT`, `HATCH` and

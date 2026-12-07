@@ -19,7 +19,8 @@
     "rust:test": "cargo test --workspace",
     "rust:lint": "cargo clippy --workspace --all-targets",
     "rust:fmt": "cargo fmt --all",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "agent:test": "node --test scripts/agent-workflow.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.1.0"
