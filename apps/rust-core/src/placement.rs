@@ -125,14 +125,26 @@ pub fn place_program(
 }
 
 /// A complete program that traces the rectangle `min`..`max` (machine coordinates of the
-/// previewed job) around the head with the laser off, then returns to where it started.
-pub fn frame_program(
+/// previewed job), with the laser off or on at `laser_s`.
+///
+/// This is the one place that builds a frame trace, so laser-off and laser-on framing send the
+/// same moves and are completed the same way (the caller streams it and waits for Idle).
+///
+/// * The head goes to the first corner with the laser off. `M4` is only inserted after that
+///   corner when `laser_s` is `Some`; `None` emits no `M3`/`M4` at all.
+/// * `M5` is always the last command that can affect the laser, before any return rapid.
+/// * `placement` `Some` traces the outline around the head and comes back to the anchor;
+///   `None` traces it on the bed and stays at the first corner.
+pub fn frame_outline_program(
     min: (f64, f64),
     max: (f64, f64),
     feed_mm_min: f64,
-    p: &Placement,
+    placement: Option<&Placement>,
+    laser_s: Option<u32>,
 ) -> Result<Vec<String>, String> {
-    validate(p)?;
+    if let Some(p) = placement {
+        validate(p)?;
+    }
     check_finite(
         &[min.0, min.1, max.0, max.1, feed_mm_min],
         "frame rectangle",
@@ -140,26 +152,65 @@ pub fn frame_program(
     if feed_mm_min <= 0.0 || min.0 > max.0 || min.1 > max.1 {
         return Err("Invalid frame rectangle.".to_string());
     }
+    if laser_s == Some(0) {
+        return Err("The framing laser power must be above zero.".to_string());
+    }
     let feed = format!("F{feed_mm_min:.0}");
     let mut lines = vec!["G21".to_string(), "G90".to_string(), "M5".to_string()];
-    lines.extend(prelude(p));
-    for (x, y) in [
+    match placement {
+        Some(p) => lines.extend(prelude(p)),
+        None => lines.push(CLEAR_OFFSET.to_string()),
+    }
+    for (i, &(x, y)) in [
         (min.0, min.1),
         (max.0, min.1),
         (max.0, max.1),
         (min.0, max.1),
         (min.0, min.1),
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
         lines.push(format!("G1 X{} Y{} {feed}", num(x), num(y)));
+        if i == 0 {
+            if let Some(laser_s) = laser_s {
+                // At the first corner with the laser off. From here the trace is lit.
+                lines.push(format!("M4 S{laser_s}"));
+            }
+        }
     }
-    lines.push(format!("G0 X{} Y{}", num(p.anchor.0), num(p.anchor.1)));
-    lines.push(CLEAR_OFFSET.to_string());
+    lines.push("M5".to_string());
+    if let Some(p) = placement {
+        lines.push(format!("G0 X{} Y{}", num(p.anchor.0), num(p.anchor.1)));
+        lines.push(CLEAR_OFFSET.to_string());
+    }
     Ok(lines)
 }
 
 /// The most power the framing laser may use, in percent of the machine's maximum. Framing is meant
 /// to show where the job goes, not to mark the material.
 pub const FRAME_LASER_MAX_PERCENT: f64 = 5.0;
+
+/// The lowest framing power the desktop offers, in percent of the machine's maximum.
+pub const FRAME_LASER_MIN_PERCENT: f64 = 0.1;
+
+/// The framing power used when the desktop has not supplied its remembered value.
+pub const FRAME_LASER_DEFAULT_PERCENT: f64 = 1.0;
+
+/// Checks a framing power supplied by the desktop. The phone never chooses this value: it is
+/// carried from the desktop's own remembered setting into the Send to Laser session, and then
+/// turned into an S value by [`frame_laser_s`].
+pub fn checked_frame_laser_percent(percent: f64) -> Result<f64, String> {
+    if !percent.is_finite()
+        || percent < FRAME_LASER_MIN_PERCENT
+        || percent > FRAME_LASER_MAX_PERCENT
+    {
+        return Err(format!(
+            "The framing laser power must be between {FRAME_LASER_MIN_PERCENT}% and {FRAME_LASER_MAX_PERCENT:.0}%."
+        ));
+    }
+    Ok(percent)
+}
 
 /// The S value for framing with the laser on at `percent` of the machine's maximum S value.
 /// Never rounds down to 0 (which would switch the laser off), and refuses anything above
@@ -177,64 +228,6 @@ pub fn frame_laser_s(percent: f64, max_spindle_value: u32) -> Result<u32, String
     }
     let s = (percent / 100.0 * f64::from(max_spindle_value)).round() as u32;
     Ok(s.clamp(1, max_spindle_value))
-}
-
-/// A complete program that traces the rectangle `min`..`max` (machine coordinates of the
-/// previewed job) with the laser **on** at S value `laser_s`, so the outline can be seen on the
-/// material.
-///
-/// * The head goes to the first corner with the laser off. The laser is switched on (`M4`, dynamic
-///   power) only for the four sides.
-/// * `M5` comes straight after the trace and before any rapid move, so the laser is never on
-///   during a `G0`, and the program always ends with it off.
-/// * `placement` is as for `frame_program`: `Some` traces the outline around the head and comes
-///   back; `None` traces it on the bed (absolute coordinates) and stays at the first corner.
-pub fn laser_frame_program(
-    min: (f64, f64),
-    max: (f64, f64),
-    feed_mm_min: f64,
-    placement: Option<&Placement>,
-    laser_s: u32,
-) -> Result<Vec<String>, String> {
-    if let Some(p) = placement {
-        validate(p)?;
-    }
-    check_finite(
-        &[min.0, min.1, max.0, max.1, feed_mm_min],
-        "frame rectangle",
-    )?;
-    if feed_mm_min <= 0.0 || min.0 > max.0 || min.1 > max.1 {
-        return Err("Invalid frame rectangle.".to_string());
-    }
-    if laser_s == 0 {
-        return Err("The framing laser power must be above zero.".to_string());
-    }
-    let feed = format!("F{feed_mm_min:.0}");
-    let mut lines = vec!["G21".to_string(), "G90".to_string(), "M5".to_string()];
-    match placement {
-        Some(p) => lines.extend(prelude(p)),
-        None => lines.push(CLEAR_OFFSET.to_string()),
-    }
-    let corners = [
-        (min.0, min.1),
-        (max.0, min.1),
-        (max.0, max.1),
-        (min.0, max.1),
-        (min.0, min.1),
-    ];
-    for (i, &(x, y)) in corners.iter().enumerate() {
-        lines.push(format!("G1 X{} Y{} {feed}", num(x), num(y)));
-        if i == 0 {
-            // At the first corner with the laser off. From here the trace is lit.
-            lines.push(format!("M4 S{laser_s}"));
-        }
-    }
-    lines.push("M5".to_string());
-    if let Some(p) = placement {
-        lines.push(format!("G0 X{} Y{}", num(p.anchor.0), num(p.anchor.1)));
-        lines.push(CLEAR_OFFSET.to_string());
-    }
-    Ok(lines)
 }
 
 #[cfg(test)]
@@ -375,12 +368,14 @@ mod tests {
             user_origin: Some((f64::INFINITY, 0.0)),
         };
         assert!(place_program(&program(), Some(&inf)).is_err());
-        assert!(frame_program((0.0, 0.0), (10.0, 10.0), 3000.0, &nan).is_err());
+        assert!(frame_outline_program((0.0, 0.0), (10.0, 10.0), 3000.0, Some(&nan), None).is_err());
     }
 
     #[test]
     fn the_frame_traces_the_rectangle_around_the_anchor_and_comes_back() {
-        let out = frame_program((10.0, 260.0), (40.0, 290.0), 3000.0, &current()).unwrap();
+        let out =
+            frame_outline_program((10.0, 260.0), (40.0, 290.0), 3000.0, Some(&current()), None)
+                .unwrap();
         assert_eq!(
             out,
             lines(&[
@@ -394,6 +389,7 @@ mod tests {
                 "G1 X40 Y290 F3000",
                 "G1 X10 Y290 F3000",
                 "G1 X10 Y260 F3000",
+                "M5",
                 "G0 X10 Y290",
                 "G92.1",
             ])
@@ -402,7 +398,8 @@ mod tests {
 
     #[test]
     fn a_user_origin_frame_goes_to_the_stored_position_first() {
-        let out = frame_program((10.0, 260.0), (40.0, 290.0), 3000.0, &user()).unwrap();
+        let out = frame_outline_program((10.0, 260.0), (40.0, 290.0), 3000.0, Some(&user()), None)
+            .unwrap();
         assert_eq!(
             out[3..7].to_vec(),
             lines(&["G92.1", "G53 G0 X120.5 Y80", "G4 P0", "G92 X10 Y290"])
@@ -411,9 +408,17 @@ mod tests {
 
     #[test]
     fn a_bad_frame_rectangle_is_refused() {
-        assert!(frame_program((10.0, 10.0), (5.0, 20.0), 3000.0, &current()).is_err());
-        assert!(frame_program((0.0, 0.0), (5.0, 5.0), 0.0, &current()).is_err());
-        assert!(frame_program((0.0, 0.0), (f64::NAN, 5.0), 3000.0, &current()).is_err());
+        assert!(
+            frame_outline_program((10.0, 10.0), (5.0, 20.0), 3000.0, Some(&current()), None)
+                .is_err()
+        );
+        assert!(
+            frame_outline_program((0.0, 0.0), (5.0, 5.0), 0.0, Some(&current()), None).is_err()
+        );
+        assert!(
+            frame_outline_program((0.0, 0.0), (f64::NAN, 5.0), 3000.0, Some(&current()), None)
+                .is_err()
+        );
     }
 
     // ---- framing with the laser on -------------------------------------------------------
@@ -437,6 +442,16 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_framing_power_is_checked_against_the_same_limits() {
+        for good in [0.1, 1.0, 3.5, 5.0] {
+            assert_eq!(checked_frame_laser_percent(good), Ok(good));
+        }
+        for bad in [0.0, 0.09, 5.01, 100.0, f64::NAN, f64::INFINITY] {
+            assert!(checked_frame_laser_percent(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_framing_s_value_follows_the_machine_range_and_never_rounds_to_zero() {
         assert_eq!(frame_laser_s(1.0, 1000), Ok(10));
         assert_eq!(frame_laser_s(0.1, 1000), Ok(1));
@@ -455,8 +470,14 @@ mod tests {
 
     #[test]
     fn the_laser_frame_around_the_head_lights_only_the_trace() {
-        let out = laser_frame_program((10.0, 260.0), (40.0, 290.0), 3000.0, Some(&current()), 10)
-            .unwrap();
+        let out = frame_outline_program(
+            (10.0, 260.0),
+            (40.0, 290.0),
+            3000.0,
+            Some(&current()),
+            Some(10),
+        )
+        .unwrap();
         assert_eq!(
             out,
             lines(&[
@@ -480,7 +501,8 @@ mod tests {
 
     #[test]
     fn the_laser_frame_on_the_bed_stays_at_the_first_corner() {
-        let out = laser_frame_program((10.0, 260.0), (40.0, 290.0), 3000.0, None, 10).unwrap();
+        let out =
+            frame_outline_program((10.0, 260.0), (40.0, 290.0), 3000.0, None, Some(10)).unwrap();
         assert_eq!(
             out,
             lines(&[
@@ -501,8 +523,14 @@ mod tests {
 
     #[test]
     fn a_user_origin_laser_frame_goes_there_before_the_laser_comes_on() {
-        let out =
-            laser_frame_program((10.0, 260.0), (40.0, 290.0), 3000.0, Some(&user()), 10).unwrap();
+        let out = frame_outline_program(
+            (10.0, 260.0),
+            (40.0, 290.0),
+            3000.0,
+            Some(&user()),
+            Some(10),
+        )
+        .unwrap();
         let go_there = out.iter().position(|l| l.starts_with("G53 G0")).unwrap();
         let laser_on = out.iter().position(|l| l == "M4 S10").unwrap();
         assert!(go_there < laser_on, "{out:?}");
@@ -512,9 +540,14 @@ mod tests {
     #[test]
     fn the_laser_is_never_on_during_a_rapid_move_and_is_off_at_the_end() {
         for placement in [None, Some(current()), Some(user())] {
-            let out =
-                laser_frame_program((10.0, 260.0), (40.0, 290.0), 3000.0, placement.as_ref(), 10)
-                    .unwrap();
+            let out = frame_outline_program(
+                (10.0, 260.0),
+                (40.0, 290.0),
+                3000.0,
+                placement.as_ref(),
+                Some(10),
+            )
+            .unwrap();
             let (rapids_with_laser_on, on_at_the_end) = laser_trace(&out);
             assert!(rapids_with_laser_on.is_empty(), "{rapids_with_laser_on:?}");
             assert!(!on_at_the_end, "{out:?}");
@@ -522,16 +555,75 @@ mod tests {
     }
 
     #[test]
+    fn a_laser_off_frame_never_enables_the_laser_and_ends_with_it_off() {
+        for placement in [None, Some(current()), Some(user())] {
+            let out = frame_outline_program(
+                (10.0, 260.0),
+                (40.0, 290.0),
+                3000.0,
+                placement.as_ref(),
+                None,
+            )
+            .unwrap();
+            assert!(
+                !out.iter().any(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("M3") || line.starts_with("M4")
+                }),
+                "{out:?}"
+            );
+            let last_laser_command = out.iter().rev().find(|line| {
+                let line = line.trim_start();
+                line.starts_with("M3") || line.starts_with("M4") || line.starts_with("M5")
+            });
+            assert_eq!(
+                last_laser_command.map(String::as_str),
+                Some("M5"),
+                "{out:?}"
+            );
+            let (rapids_with_laser_on, on_at_the_end) = laser_trace(&out);
+            assert!(rapids_with_laser_on.is_empty(), "{rapids_with_laser_on:?}");
+            assert!(!on_at_the_end, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn laser_off_and_laser_on_frames_differ_only_by_the_laser_enable() {
+        let off =
+            frame_outline_program((10.0, 260.0), (40.0, 290.0), 3000.0, Some(&current()), None)
+                .unwrap();
+        let on = frame_outline_program(
+            (10.0, 260.0),
+            (40.0, 290.0),
+            3000.0,
+            Some(&current()),
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(on.iter().filter(|l| l.starts_with("M4")).count(), 1);
+        let on_without_m4: Vec<String> = on
+            .iter()
+            .filter(|line| !line.starts_with("M4"))
+            .cloned()
+            .collect();
+        assert_eq!(off, on_without_m4);
+    }
+
+    #[test]
     fn a_bad_laser_frame_is_refused() {
-        assert!(laser_frame_program((10.0, 10.0), (5.0, 20.0), 3000.0, None, 10).is_err());
-        assert!(laser_frame_program((0.0, 0.0), (5.0, 5.0), 0.0, None, 10).is_err());
-        assert!(laser_frame_program((0.0, 0.0), (f64::NAN, 5.0), 3000.0, None, 10).is_err());
-        assert!(laser_frame_program((0.0, 0.0), (5.0, 5.0), 3000.0, None, 0).is_err());
+        assert!(frame_outline_program((10.0, 10.0), (5.0, 20.0), 3000.0, None, Some(10)).is_err());
+        assert!(frame_outline_program((0.0, 0.0), (5.0, 5.0), 0.0, None, Some(10)).is_err());
+        assert!(
+            frame_outline_program((0.0, 0.0), (f64::NAN, 5.0), 3000.0, None, Some(10)).is_err()
+        );
+        assert!(frame_outline_program((0.0, 0.0), (5.0, 5.0), 3000.0, None, Some(0)).is_err());
         let nan = Placement {
             anchor: (f64::NAN, 0.0),
             user_origin: None,
         };
-        assert!(laser_frame_program((0.0, 0.0), (5.0, 5.0), 3000.0, Some(&nan), 10).is_err());
+        assert!(
+            frame_outline_program((0.0, 0.0), (5.0, 5.0), 3000.0, Some(&nan), Some(10)).is_err()
+        );
     }
 
     #[test]

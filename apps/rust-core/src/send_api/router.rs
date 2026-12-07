@@ -9,12 +9,13 @@ use crate::commands::machine_cmds::{
     jog_machine_with, prepared_frame_plan, prepared_start_plan, run_frame, run_prepared_job,
     stop_machine, unlock_machine, validate_jog_values, UnlockReport,
 };
+use crate::placement::frame_laser_s;
 use crate::prepared::PreparedJob;
 use crate::state::{lock, AppState};
 
 use super::auth::{is_lan_peer, secure_eq, token_from_headers};
 use super::protocol::{
-    ApiRequest, ApiResponse, JobResponse, JogRequest, StatusResponse, UnlockOutcome,
+    ApiRequest, ApiResponse, FrameRequest, JobResponse, JogRequest, StatusResponse, UnlockOutcome,
     UnlockResponse, MAX_BODY_BYTES,
 };
 
@@ -31,6 +32,8 @@ enum Route {
 
 struct Authenticated {
     prepared_id: Uuid,
+    /// The desktop's framing power for this Send session.
+    frame_laser_percent: f64,
 }
 
 pub(crate) fn handle_request(
@@ -128,6 +131,7 @@ fn authenticate(request: &ApiRequest<'_>, state: &AppState) -> Result<Authentica
     }
     Ok(Authenticated {
         prepared_id: session.prepared_id,
+        frame_laser_percent: session.frame_laser_percent,
     })
 }
 
@@ -189,6 +193,7 @@ fn job_response(
             can_frame: available,
             can_jog: available,
             can_start: available && safe && user_origin_ready,
+            frame_laser_percent: authenticated.frame_laser_percent,
         },
     )
 }
@@ -210,6 +215,13 @@ fn status_response(request: &ApiRequest<'_>, state: &AppState) -> ApiResponse {
             Err(TryLockError::Poisoned(_)) => return internal(()),
         }
     };
+    log::debug!(
+        "phone status: connected={} busy={} job_running={} machine={:?}",
+        live.connected,
+        live.busy,
+        live.job_running,
+        machine.as_ref().map(|status| status.state)
+    );
     ApiResponse::json(
         200,
         &StatusResponse {
@@ -249,9 +261,19 @@ fn jog(request: &ApiRequest<'_>, state: &AppState, authenticated: &Authenticated
 }
 
 fn frame(request: &ApiRequest<'_>, state: &AppState, authenticated: &Authenticated) -> ApiResponse {
-    if !request.body.is_empty() {
-        return unexpected_body();
-    }
+    // An empty body is the ordinary, laser-off frame. A body may only ask for the laser at the
+    // power the desktop paired; it can never contain an S value or a power percentage.
+    let laser = if request.body.is_empty() {
+        false
+    } else {
+        if !is_json_content_type(request.headers) {
+            return bad_request("The frame request must be JSON.");
+        }
+        match serde_json::from_slice::<FrameRequest>(request.body) {
+            Ok(body) => body.laser,
+            Err(_) => return bad_request("The frame request is malformed."),
+        }
+    };
     let prepared = match require_prepared(state, authenticated) {
         Ok(prepared) => prepared,
         Err(response) => return response,
@@ -263,13 +285,24 @@ fn frame(request: &ApiRequest<'_>, state: &AppState, authenticated: &Authenticat
         Ok(plan) => plan,
         Err(message) => return ApiResponse::error(409, "not_frameable", message),
     };
+    let laser_s = if laser {
+        match frame_laser_s(
+            authenticated.frame_laser_percent,
+            prepared.machine().max_spindle_value,
+        ) {
+            Ok(s) => Some(s),
+            Err(message) => return ApiResponse::error(409, "not_frameable", message),
+        }
+    } else {
+        None
+    };
     match run_frame(
         state,
         plan.min,
         plan.max,
         plan.feed_mm_min,
         plan.relative,
-        None,
+        laser_s,
     ) {
         Ok(()) => ApiResponse::ok(),
         Err(message) => machine_failure(message),
@@ -712,6 +745,72 @@ mod tests {
         assert!(value["job"]["bounds"]["min"]["x"].is_number());
         assert_eq!(value["job"]["start_from"], "absolute");
         assert_eq!(value["can_start"], false);
+        assert_eq!(value["frame_laser_percent"], 1.0);
+    }
+
+    #[test]
+    fn a_phone_frame_is_laser_off_unless_it_asks_for_the_paired_laser_power() {
+        let (state, token) = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+
+        let normal = call(&state, "POST", "/api/frame", Some(&token), None, b"");
+        assert_eq!(normal.status, 200);
+
+        let laser = call(
+            &state,
+            "POST",
+            "/api/frame",
+            Some(&token),
+            Some("application/json"),
+            br#"{"laser":true}"#,
+        );
+        assert_eq!(laser.status, 200);
+
+        // The phone cannot choose a power: only the boolean field is accepted.
+        for body in [
+            br#"{"laser":true,"laser_percent":100}"#.as_slice(),
+            br#"{"laser_percent":100}"#.as_slice(),
+            br#"not json"#.as_slice(),
+        ] {
+            let response = call(
+                &state,
+                "POST",
+                "/api/frame",
+                Some(&token),
+                Some("application/json"),
+                body,
+            );
+            assert_eq!(response.status, 400, "{}", String::from_utf8_lossy(body));
+        }
+    }
+
+    #[test]
+    fn a_bad_paired_laser_power_is_refused_and_never_frames() {
+        let (state, token) = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        state
+            .send_session
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .frame_laser_percent = 50.0;
+
+        let response = call(
+            &state,
+            "POST",
+            "/api/frame",
+            Some(&token),
+            Some("application/json"),
+            br#"{"laser":true}"#,
+        );
+
+        assert_eq!(response.status, 409);
+        assert_eq!(json(&response)["error"]["code"], "not_frameable");
+        assert!(json(&response)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("framing laser power"));
     }
 
     #[test]

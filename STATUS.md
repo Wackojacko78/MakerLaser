@@ -1,6 +1,132 @@
 # MakerLaser: where we are up to
 
-## LATEST (2026-12-07): Phone Unlock and Stop recovery
+## LATEST (2026-12-07, late): frame status freshness and 3 mm MDF defaults
+
+- Branch `fluidnc-discovery`, HEAD `fd26161`, plus uncommitted work. The owner's hardware report:
+  after normal laser-off Frame the state shows Unknown for about 12 s before Idle; laser-on Frame
+  and cutting go straight to Idle.
+- **What is proven.** Status queries read the oldest line already buffered on the link. During a
+  frame, `wait_until_idle` can leave extra status lines behind (especially when a query times out
+  and its answer arrives later). The desktop polls at 1.5 s and the phone at 1 s, so a backlog is
+  replayed one report per poll - which is exactly how a short backlog can look like a long
+  Unknown period. `query_status` now calls `discard_pending()` before sending `?`, so every
+  report answers the query just made and a backlog is dropped on the first poll.
+- **What is not proven.** Which state FluidNC actually reported as Unknown (the parser only
+  produces Unknown for an unrecognised state name), and whether the 12 s was that backlog,
+  FluidNC staying in a transitional state, or a blocked status poll. I did not assume one.
+- **Instrumentation added.** Debug logs now record parsed and unrecognised status lines, every
+  `wait_until_idle` result with elapsed milliseconds, when all program lines are acknowledged,
+  the frame request's duration and outcome, and the phone status responses. Run with:
+  `$env:RUST_LOG='makerlaser_machine=debug,makerlaser_rust_core=debug'; npm run dev`
+  The raw unrecognised status line is logged, so the next hardware run identifies the token.
+- **Tests.** `a_status_query_answers_with_the_fresh_report_not_a_buffered_one` (scripted link with
+  a buffered Unknown before the fresh Idle) and `waiting_for_idle_keeps_polling_an_unknown_state_until_idle`.
+- **3 mm MDF.** The `3mm MDF - Cut` starter preset in `packages/common/src/material.rs` is now
+  200 mm/min, 100 %, 2 passes (was 120 / 100 / 4). New Cut layers in `layers.rs` also start at
+  200 mm/min, 100 %, 2 passes (was 300 / 80 / 1); Score, Fill and Image defaults are unchanged.
+  Saved layers and project materials keep their stored values: no migration rewrites them.
+  Toolpath tests now pin their own passes/power instead of depending on the old defaults.
+- Checks on 2026-12-07: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets
+  --locked`, `cargo test --workspace --no-fail-fast` (619 tests), `cargo clippy --workspace
+  --all-targets`, `npm run ui:typecheck`, `npm run ui:test` (68 files, 1402 tests), `npm run
+  ui:lint`, `npm run ui:build`, `node scripts/check-docs.mjs` (0 errors, 1 pre-existing warning)
+  and `git diff --check`. All passed.
+- **Next hardware run:** repeat a normal laser-off Frame with the debug log on. Look for the line
+  after "program: all N lines acknowledged": each "waiting for Idle" state with its timestamp, any
+  "unrecognised status line", and the frame request duration. That tells us whether FluidNC is
+  reporting an unknown state or whether the UI was replaying a backlog.
+
+## 2026-12-07, hardware follow-up: normal Frame now completes
+
+- Branch `fluidnc-discovery`, HEAD `fd26161`, plus uncommitted work. Hardware evidence from the
+  owner on the TTS-55 Pro/FluidNC: normal laser-off Frame physically finishes but the controller
+  and MakerLaser keep reporting **Run**; laser-on Frame and cutting return to **Idle**.
+- **Root cause.** Normal on-bed framing used `Controller::frame` in `packages/machine/src/grbl.rs`.
+  It sent each `G1` with `send_line`, which waits for GRBL's `ok`. GRBL acknowledges a move when it
+  is accepted into the planner, not when it has executed, and that path never waited for Idle and
+  sent no final `M5`. Laser-on Frame and jobs stream through `run_program`, whose last step is
+  `wait_until_idle`.
+- **FluidNC or stale state?** The code proves MakerLaser returned at queue time and displayed only
+  polled controller state; it cannot prove the controller's internal state at that moment. The Run
+  display was not fabricated, and a persistent Run reading means the controller was still
+  reporting Run or the status poll was blocked by the unfinished request. The fix removes the
+  ambiguity: a successful Frame now requires the controller's own Idle report.
+- **Fix.** `frame_outline_program` in `placement.rs` is now the one frame builder for laser-off
+  and laser-on. `run_frame` always streams it through `run_program` (Idle wait included) instead of
+  calling the direct frame. Laser-off emits no `M3`/`M4`; every frame ends with `M5`; laser-on
+  keeps `frame_laser_s` (0.1 to 5 %) and `M4 S…` only for the trace.
+- **Tests.** `normal_laser_off_frame_uses_the_completing_program_path` records that the direct
+  frame is never called and the streamed program has no laser-enable and ends M5;
+  `laser_on_frame_uses_the_same_path_with_the_limited_power`; failed frame propagates and clears
+  the user origin; an old abort is cleared; placement tests prove laser-off/on programs differ
+  only by `M4`, that a laser-off frame never enables the laser, and that the final laser command
+  is M5.
+- Checks on 2026-12-07: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets
+  --locked`, `cargo test --workspace --no-fail-fast` (613 tests), `cargo clippy --workspace
+  --all-targets`, `npm run ui:typecheck`, `npm run ui:test` (68 files, 1402 tests), `npm run
+  ui:lint`, `npm run ui:build`, `node scripts/check-docs.mjs` (0 errors, 1 pre-existing warning)
+  and `git diff --check`. All passed.
+- **Hardware retest:** connect, set Start From to Absolute (the default), press Frame with the
+  laser option off. Confirm the outline runs, the laser stays off, the controller reaches Idle
+  without Unlock/reset, and Jog/Frame/Start work afterwards. Repeat with Start From Current
+  position and User origin, then repeat laser-on Frame to check its power and completion. Press
+  STOP mid-frame once: the beam must stay off and the page must report the abort.
+- **Remaining risk:** `wait_until_idle` uses the job's 1800 s bound. If FluidNC ever genuinely
+  stays in Run, Frame now reports a timeout (or STOP ends it) instead of pretending to be
+  finished; STOP is still served by the realtime handle while the request waits.
+
+## 2026-12-07, follow-up: Frame with laser on in the phone remote
+
+- Branch `fluidnc-discovery`, HEAD `fd26161`. Hardware validation from the owner: discovery now
+  shows the TTS-55 Pro as **WebSocket :80** with **Telnet :23** as the alternative, "Use this
+  laser" fills Wi-Fi (FluidNC) 192.168.178.39 port 80, and phone Unlock/Stop recovery works on the
+  real machine.
+- **What was added.** The phone page now has the desktop's **Frame with laser on** option next to
+  Frame. It is compact, 48 px high, and clearly changes the Frame button to an amber
+  "Frame (laser on)". Pressing Frame with the option on shows a confirmation with the power; the
+  option is off on every load and is never stored.
+- **How the power is shared.** The desktop's framing power lives only in the UI store
+  (`apps/desktop-ui/src/lib/frameLaser.ts`, 0.1 to 5 %, default 1 %). `prepare_job` now accepts
+  that value, checks it with `checked_frame_laser_percent` in `placement.rs`, and keeps it in the
+  Send session. `GET /api/job` returns it as `frame_laser_percent`. The phone sends only
+  `{"laser":true}` to `POST /api/frame`; it can never send a power value. Rust turns the session
+  value into S with the existing `frame_laser_s` (hard 5 % cap) and the existing
+  `laser_frame_program` (M4 only for the trace, M5 before every rapid, M5 at the end).
+- **Why this shape.** It reuses the desktop value instead of inventing a phone setting, adds no
+  endpoint and no raw-command path, keeps the prepared job snapshot unchanged, and keeps the
+  phone-to-desktop-only connection ownership. Normal Frame with no body is unchanged and
+  laser-off.
+- **Safety.** The option defaults off and is not persisted; Alarm/busy/disconnected gating still
+  disables Frame; the machine must be Idle; the power is capped in Rust; the phone cannot choose
+  it; the confirmation precedes the beam.
+- Files: `apps/rust-core/src/placement.rs`, `prepared.rs`, `state.rs`, `send_api/protocol.rs`,
+  `send_api/router.rs`, `send_api/remote.rs`, the three phone assets plus `remote.d.ts`,
+  `apps/desktop-ui/src/lib/tauri.ts`, `apps/desktop-ui/src/lib/sendToLaser.ts`, the two Vitest
+  files, `docs/api.md`, `docs/framing.md`, `docs/user-guide.md`, `CHANGELOG.md` and `SAFETY.md`.
+- Checks run on 2026-12-07: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets
+  --locked`, `cargo test --workspace --no-fail-fast` (607 tests), `cargo clippy --workspace
+  --all-targets`, `npm run ui:typecheck`, `npm run ui:test` (68 files, 1402 tests), `npm run
+  ui:lint`, `npm run ui:build`, `node scripts/check-docs.mjs` (0 errors, 1 pre-existing warning)
+  and `git diff --check`. All passed.
+- **NOT yet verified on hardware:** the phone's Frame-with-laser-on flow itself. Manual checklist:
+  1. Set the desktop framing power to 1 %, connect to FluidNC and pair a prepared job.
+  2. Confirm the phone shows "Frame with laser on · 1 %" and the option is off.
+  3. Tick it: the Frame button becomes amber "Frame (laser on)" and the warning hint appears.
+  4. Press Frame: a confirmation shows 1 % and the eye-hazard warning.
+  5. Cancel: nothing fires.
+  6. Press Frame again and confirm: the outline is traced at low power, the laser is off at the
+     end, and STOP cuts the beam immediately.
+  7. Reload the page: the option is off. Re-pair: still off.
+  8. Set the desktop power to 3 %, re-pair, and check the phone shows 3 %.
+  9. Put the machine in Alarm: Frame and the option cannot be used until it is unlocked.
+  10. Press plain Frame with the option off: it stays laser-off.
+  11. Confirm only MakerLaser owns the FluidNC WebSocket.
+- Known limits: the phone shows the power captured when the job was paired (changing it on the
+  desktop needs a new pairing); the option stays on within the page session after a frame, but
+  every laser-on frame asks again; MakerLaser does not read `$32`, so laser mode must be on for
+  the beam to drop while stationary (docs/framing.md).
+
+## 2026-12-07: Phone Unlock and Stop recovery
 
 - Branch `fluidnc-discovery`, started at `41196c5` ("Merge Send to Laser phone remote"). The tree
   already had uncommitted FluidNC discovery work; all of it was kept.

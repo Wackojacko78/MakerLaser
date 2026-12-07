@@ -21,7 +21,10 @@ fn fixture(name: &str) -> String {
 /// Places imported paths on the bed at (x, y) on the given layer kind.
 fn project_with(paths: Vec<Path2D>, kind: LayerKind, x: f64, y: f64) -> ProjectFile {
     let mut project = ProjectFile::new("Integration", MachineProfile::tts55_pro());
-    let layer = project.layers.iter().find(|l| l.kind == kind).unwrap().id;
+    let layer = project.layers.iter_mut().find(|l| l.kind == kind).unwrap();
+    // These tests check coordinates and path order, not the default Cut settings.
+    layer.passes = 1;
+    let layer = layer.id;
     let mut obj = WorkspaceObject::new_vector("imported", paths, 0);
     obj.transform = Transform2D::translate(x, y);
     obj.layer_id = Some(layer);

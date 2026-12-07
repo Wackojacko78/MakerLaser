@@ -61,6 +61,17 @@ mod tests {
     }
 
     #[test]
+    fn phone_frame_laser_option_starts_off_and_is_not_persisted() {
+        assert!(INDEX_HTML.contains("Frame with laser on"));
+        assert!(INDEX_HTML.contains("id=\"frame-laser\""));
+        assert!(INDEX_HTML.contains("id=\"frame-backdrop\""));
+        assert!(REMOTE_JS.contains("let laserFrame = false;"));
+        // Only the Send token is stored: a reload or a new pairing cannot restore laser-on
+        // framing from a previous visit.
+        assert!(!REMOTE_JS.contains("makerlaser.frame"));
+    }
+
+    #[test]
     fn fixed_assets_only_answer_get() {
         assert!(static_response("GET", "/").is_some());
         assert!(static_response("GET", "/index.html").is_some());

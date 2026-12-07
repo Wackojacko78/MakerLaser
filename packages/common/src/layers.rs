@@ -100,11 +100,14 @@ pub struct Layer {
 
 impl Layer {
     pub fn new(name: impl Into<String>, kind: LayerKind, z_order: i32) -> Self {
-        let (speed, power, air) = match kind {
-            LayerKind::Cut => (300.0, 80.0, true),
-            LayerKind::Score => (1000.0, 15.0, false),
-            LayerKind::Fill => (3000.0, 40.0, false),
-            LayerKind::Image => (3000.0, 40.0, false),
+        // New Cut layers start from the tested 3 mm MDF starting point (two passes at full
+        // power). Other kinds keep their own defaults. Saved layers always load their own
+        // stored values, so this never changes an existing project.
+        let (speed, power, air, passes) = match kind {
+            LayerKind::Cut => (200.0, 100.0, true, 2),
+            LayerKind::Score => (1000.0, 15.0, false, 1),
+            LayerKind::Fill => (3000.0, 40.0, false, 1),
+            LayerKind::Image => (3000.0, 40.0, false, 1),
         };
         Layer {
             id: Uuid::new_v4(),
@@ -112,7 +115,7 @@ impl Layer {
             kind,
             speed_mm_min: speed,
             power_percent: power,
-            passes: 1,
+            passes,
             air_assist: air,
             enabled: true,
             z_order,
@@ -362,6 +365,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_cut_layer_uses_the_3mm_mdf_starting_point() {
+        let cut = Layer::new("Cut", LayerKind::Cut, 0);
+        assert_eq!(
+            (cut.speed_mm_min, cut.power_percent, cut.passes),
+            (200.0, 100.0, 2)
+        );
+    }
+
+    #[test]
+    fn other_new_layers_keep_their_own_defaults() {
+        for (kind, expected) in [
+            (LayerKind::Score, (1000.0, 15.0, 1)),
+            (LayerKind::Fill, (3000.0, 40.0, 1)),
+            (LayerKind::Image, (3000.0, 40.0, 1)),
+        ] {
+            let layer = Layer::new("x", kind, 0);
+            assert_eq!(
+                (layer.speed_mm_min, layer.power_percent, layer.passes),
+                expected,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
     fn validate_flags_bad_power_and_passes() {
         let mut l = Layer::new("Bad", LayerKind::Cut, 0);
         l.power_percent = 150.0;
@@ -385,5 +413,10 @@ mod tests {
         let l: Layer = serde_json::from_str(json).unwrap();
         assert_eq!(l.line_spacing_mm, 0.1);
         assert_eq!(l.raster.dpi, 254);
+        // The stored job settings win over today's defaults: an existing project is unchanged.
+        assert_eq!(
+            (l.speed_mm_min, l.power_percent, l.passes),
+            (300.0, 80.0, 1)
+        );
     }
 }

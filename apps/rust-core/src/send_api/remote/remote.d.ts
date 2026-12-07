@@ -17,7 +17,7 @@ export interface RemoteApi {
   job(): Promise<ApiResult>;
   status(): Promise<ApiResult>;
   jog(move: { dx: number; dy: number; feed: number }): Promise<ApiResult>;
-  frame(): Promise<ApiResult>;
+  frame(laser?: boolean): Promise<ApiResult>;
   start(): Promise<ApiResult>;
   stop(): Promise<ApiResult>;
   unlock(): Promise<ApiResult>;

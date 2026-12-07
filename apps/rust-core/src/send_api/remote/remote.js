@@ -237,7 +237,8 @@ export function createApi(token, fetchImpl = (...args) => fetch(...args)) {
     job: () => request('GET', '/api/job'),
     status: () => request('GET', '/api/status'),
     jog: (move) => request('POST', '/api/jog', move),
-    frame: () => request('POST', '/api/frame'),
+    frame: (laser = false) =>
+      laser ? request('POST', '/api/frame', { laser: true }) : request('POST', '/api/frame'),
     start: () => request('POST', '/api/start'),
     stop: () => request('POST', '/api/stop'),
     unlock: () => request('POST', '/api/unlock'),
@@ -296,6 +297,8 @@ function main() {
   let stopSent = false;
   let unlockPending = false;
   let unlockState = null;
+  // Never persisted: a reload, reopen or new pairing always starts with the laser off.
+  let laserFrame = false;
 
   if (fromHash) {
     saveToken(storage, fromHash);
@@ -321,6 +324,7 @@ function main() {
     }
     return result;
   });
+  const frameGate = createStartGate(() => runAction(() => api.frame(true)));
   const stepButtons = [];
 
   function setText(id, text) {
@@ -345,6 +349,7 @@ function main() {
   function expire(message) {
     if (expired) return;
     expired = true;
+    laserFrame = false;
     clearToken(storage);
     loop.stop();
     const element = byId('expired');
@@ -434,6 +439,32 @@ function main() {
     return machine && typeof machine.state === 'string' ? machine.state : '';
   }
 
+  /** The framing power the desktop paired, or null when the job details are not loaded. */
+  function framePowerPercent() {
+    const value = job && job.frame_laser_percent;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  function framePowerLabel() {
+    const value = framePowerPercent();
+    return value === null ? 'the desktop’s power' : `${value}%`;
+  }
+
+  function renderFrameLaser() {
+    const box = byId('frame-laser');
+    if (box) box.checked = laserFrame;
+    const option = byId('frame-laser-option');
+    if (option) option.classList.toggle('armed', laserFrame);
+    const power = byId('frame-laser-power');
+    if (power) {
+      const value = framePowerPercent();
+      power.textContent = value === null ? '' : `· ${value}%`;
+    }
+    const hint = byId('frame-laser-hint');
+    if (hint) hint.hidden = !laserFrame;
+    setText('frame-confirm-power', framePowerLabel());
+  }
+
   function applyControls() {
     const available = controlAvailability({
       expired,
@@ -453,13 +484,26 @@ function main() {
       ['jog-down', available.jog],
       ['jog-left', available.jog],
       ['jog-right', available.jog],
-      ['frame', available.frame],
       ['start', available.start],
     ]) {
       const button = byId(id);
       if (button) button.disabled = !enabled;
     }
     for (const button of stepButtons) button.disabled = !available.jog;
+
+    const frameButton = byId('frame');
+    if (frameButton) {
+      frameButton.disabled = !available.frame;
+      frameButton.textContent = laserFrame ? 'Frame (laser on)' : 'Frame';
+      frameButton.classList.toggle('frame-laser', laserFrame);
+    }
+    const frameLaserBox = byId('frame-laser');
+    if (frameLaserBox) {
+      // Turning the laser off stays possible even when framing is not available.
+      frameLaserBox.disabled =
+        expired || working || (!available.frame && !laserFrame);
+    }
+    renderFrameLaser();
 
     const unlock = byId('unlock');
     if (unlock) {
@@ -714,7 +758,46 @@ function main() {
   wireJog('jog-right', 1, 0);
 
   const frameButton = byId('frame');
-  if (frameButton) frameButton.addEventListener('click', () => void runAction(() => api.frame()));
+  if (frameButton) {
+    frameButton.addEventListener('click', () => {
+      if (frameButton.disabled) return;
+      if (!laserFrame) {
+        void runAction(() => api.frame(false));
+        return;
+      }
+      // Laser-on framing always asks first, even when the option was left on.
+      setText('frame-confirm-power', framePowerLabel());
+      const backdrop = byId('frame-backdrop');
+      if (backdrop) backdrop.hidden = false;
+      frameGate.arm();
+    });
+  }
+
+  const frameLaserBox = byId('frame-laser');
+  if (frameLaserBox) {
+    frameLaserBox.addEventListener('change', () => {
+      laserFrame = Boolean(frameLaserBox.checked);
+      applyControls();
+    });
+  }
+
+  const frameCancel = byId('frame-cancel');
+  if (frameCancel) {
+    frameCancel.addEventListener('click', () => {
+      frameGate.cancel();
+      const backdrop = byId('frame-backdrop');
+      if (backdrop) backdrop.hidden = true;
+    });
+  }
+
+  const frameConfirm = byId('frame-confirm');
+  if (frameConfirm) {
+    frameConfirm.addEventListener('click', () => {
+      const backdrop = byId('frame-backdrop');
+      if (backdrop) backdrop.hidden = true;
+      void frameGate.confirm();
+    });
+  }
 
   const startButton = byId('start');
   if (startButton) {

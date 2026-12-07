@@ -188,6 +188,12 @@ laser on. The page reports whether the controller confirmed Idle or only that th
 sent; wait for **IDLE** before framing or starting again. Jog, Frame and Start stay disabled while
 the machine reports Alarm.
 
+To see where the job will land on the material, tick **Frame with laser on** next to Frame. The
+phone shows the framing power paired from the desktop (0.1 to 5 %) and cannot change it. The
+option is off every time the page is opened and is not remembered; pressing Frame then asks for
+confirmation. Even at low power the beam is an eye hazard, so wear your laser glasses and keep the
+area clear. Leave it off for ordinary laser-off framing.
+
 ## 11. Save
 
 **Save** writes a `.mlp` project (artwork, layers, machine and settings, with the images inside).

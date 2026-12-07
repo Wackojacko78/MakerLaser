@@ -227,12 +227,14 @@ describe('phone remote API calls', () => {
     const api = createApi('secret-value', fakeFetch);
 
     await api.frame();
+    await api.frame(true);
     await api.start();
     await api.stop();
     await api.jog(jogMove(10, 1, -1));
     await api.unlock();
 
     expect(calls.map((call) => call.path)).toEqual([
+      '/api/frame',
       '/api/frame',
       '/api/start',
       '/api/stop',
@@ -245,7 +247,10 @@ describe('phone remote API calls', () => {
         'Bearer secret-value',
       );
     }
-    expect(JSON.parse(String(calls[3].init.body))).toEqual({ dx: 10, dy: -10, feed: 2000 });
+    expect(calls[0].init.body).toBeUndefined();
+    // Only the boolean is sent: the power belongs to the desktop session.
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ laser: true });
+    expect(JSON.parse(String(calls[4].init.body))).toEqual({ dx: 10, dy: -10, feed: 2000 });
   });
 });
 

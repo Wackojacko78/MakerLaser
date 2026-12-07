@@ -31,13 +31,18 @@ pub struct GeneratedJob {
 
 /// The access token for the local Send to Laser API and the prepared job it belongs to.
 ///
-/// The token outlives `prepared` so Stop and Status still work after a project change. It is
-/// rotated only when preparation succeeds, and the id prevents an old request that raced a
-/// replacement from controlling the new job.
+/// The token outlives `prepared` so Stop, Status and Unlock still work after a project change.
+/// It is rotated only when preparation succeeds, and the id prevents an old request that raced
+/// a replacement from controlling the new job.
+///
+/// `frame_laser_percent` is the desktop's remembered framing power at pairing time. The phone
+/// may ask for laser-on framing but never chooses the power: the backend applies this value
+/// through the same [`crate::placement::frame_laser_s`] limit as the desktop.
 #[derive(Debug, Clone)]
 pub struct SendSession {
     pub token: String,
     pub prepared_id: Uuid,
+    pub frame_laser_percent: f64,
 }
 
 struct ActiveDiscovery {

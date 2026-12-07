@@ -6,6 +6,7 @@ import {
   prepareSendToLaser,
   selectDefaultAddress,
 } from '@/lib/sendToLaser';
+import { frameLaser } from '@/state/frameLaserStore';
 import { useJobStore } from '@/state/jobStore';
 import { useProjectStore } from '@/state/projectStore';
 import type {
@@ -51,10 +52,12 @@ function generated(overrides: Partial<GenerateResponse> = {}): GenerateResponse 
 beforeEach(() => {
   useProjectStore.setState({ project: null, revision: 7 });
   useJobStore.setState({ result: null, resultRevision: null, busy: false, running: false });
+  frameLaser.setPercent(1);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  frameLaser.setPercent(1);
 });
 
 describe('Send to Laser desktop flow', () => {
@@ -70,8 +73,22 @@ describe('Send to Laser desktop flow', () => {
 
     expect(result).toEqual({ manifest, pairing });
     expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith(1);
     expect(pair).toHaveBeenCalledTimes(1);
     expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('carries the desktop framing power to the phone session', async () => {
+    frameLaser.setPercent(3.5);
+    useProjectStore.setState({ project: {} as ProjectFile });
+    useJobStore.setState({ result: generated(), resultRevision: 7 });
+    vi.spyOn(api, 'syncProject').mockResolvedValue(undefined);
+    const prepare = vi.spyOn(api, 'prepareJob').mockResolvedValue(manifest);
+    vi.spyOn(api, 'sendPairing').mockResolvedValue(pairing);
+
+    await prepareSendToLaser();
+
+    expect(prepare).toHaveBeenCalledWith(3.5);
   });
 
   it('does not request pairing when preparation fails', async () => {

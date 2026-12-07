@@ -30,6 +30,10 @@ Treat anything marked "not yet" there as untested.
 * **Frame** runs with the laser off unless you switch on **Frame with laser on**. That option is
   off every time MakerLaser starts, asks for confirmation, is limited to 0.1 to 5 % power, and
   only runs when the machine is idle (docs/framing.md).
+* The **phone remote** can also frame with the laser on, but only at the power paired from the
+  desktop: it sends a boolean, never a power or G-code. The option is off on every page load, is
+  never remembered, shows the power, and asks for confirmation. The same 5 % cap, idle check and
+  Alarm lock apply.
 * **Pause** only applies to a running job. A frame is ended with STOP.
 * The **command box** in the console cannot send `M3`/`M4` (laser on), `$RST` (wipes the
   settings), real-time characters, more than one line, or anything while a job is running

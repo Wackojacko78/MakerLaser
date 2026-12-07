@@ -1405,7 +1405,11 @@ mod tests {
 
     fn project_with(kind: LayerKind, paths: Vec<Path2D>) -> ProjectFile {
         let mut p = ProjectFile::new("T", MachineProfile::tts55_pro());
-        let layer = p.layers.iter().find(|l| l.kind == kind).unwrap().id;
+        let layer = p.layers.iter_mut().find(|l| l.kind == kind).unwrap();
+        // These tests exercise path geometry, not the laser defaults: pin one pass so a
+        // change to the default Cut settings cannot rewrite every expected segment count.
+        layer.passes = 1;
+        let layer = layer.id;
         let mut o = WorkspaceObject::new_vector("o", paths, 0);
         o.layer_id = Some(layer);
         p.objects.push(o);
@@ -2459,15 +2463,17 @@ mod tests {
             LayerKind::Cut,
             vec![square(50.0, 50.0, 40.0), line(10.0, 60.0)],
         );
-        p.layers
+        let layer = p
+            .layers
             .iter_mut()
             .find(|l| l.kind == LayerKind::Cut)
-            .unwrap()
-            .ramp_mm = 5.0;
+            .unwrap();
+        layer.ramp_mm = 5.0;
+        let power = layer.power_percent;
         let r = generate(&p);
         let cuts = cut_segments(&r);
         assert_eq!(cuts.len(), 5);
-        assert!(cuts.iter().all(|s| s.power_percent == 80.0));
+        assert!(cuts.iter().all(|s| s.power_percent == power));
     }
 
     #[test]
@@ -2487,7 +2493,10 @@ mod tests {
     /// A project with one object per entry of `shapes`, all on the (first) layer of this kind.
     fn project_with_objects(kind: LayerKind, shapes: Vec<Vec<Path2D>>) -> ProjectFile {
         let mut p = ProjectFile::new("T", MachineProfile::tts55_pro());
-        let layer = p.layers.iter().find(|l| l.kind == kind).unwrap().id;
+        let layer = p.layers.iter_mut().find(|l| l.kind == kind).unwrap();
+        // Path-planning tests compare geometry and order, not the default number of passes.
+        layer.passes = 1;
+        let layer = layer.id;
         for (i, paths) in shapes.into_iter().enumerate() {
             let mut o = WorkspaceObject::new_vector(format!("o{i}"), paths, i as i32);
             o.layer_id = Some(layer);

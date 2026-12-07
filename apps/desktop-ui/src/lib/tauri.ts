@@ -32,8 +32,13 @@ export const api = {
     invoke<ImportedArtwork>('import_artwork', { path, zIndex }),
   generate: () => invoke<GenerateResponse>('generate_gcode'),
   saveGcode: (path: string) => invoke<void>('save_gcode', { path }),
-  /** Snapshots the current validated generated job. The same Rust command the desktop uses. */
-  prepareJob: () => invoke<PreparedJobManifest>('prepare_job'),
+  /**
+   * Snapshots the current validated generated job. The same Rust command the desktop uses.
+   * `frameLaserPercent` is the desktop's remembered framing power, carried to the phone session;
+   * the phone can ask for laser-on framing but cannot choose the power.
+   */
+  prepareJob: (frameLaserPercent?: number) =>
+    invoke<PreparedJobManifest>('prepare_job', { frameLaserPercent }),
   /** Tauri-only pairing info: the current token and private LAN address candidates. */
   sendPairing: () => invoke<SendPairing>('send_pairing'),
 

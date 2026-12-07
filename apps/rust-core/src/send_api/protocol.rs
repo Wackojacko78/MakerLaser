@@ -52,6 +52,17 @@ pub(crate) struct JobResponse {
     pub can_frame: bool,
     pub can_jog: bool,
     pub can_start: bool,
+    /// The desktop's remembered framing power for this session. The phone shows it but cannot
+    /// change it; laser-on framing is requested with a boolean, not with a power value.
+    pub frame_laser_percent: f64,
+}
+
+/// The optional body of `POST /api/frame`. There is deliberately no power field: the power is
+/// the desktop's value held in the Send session.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FrameRequest {
+    pub laser: bool,
 }
 
 #[derive(Serialize)]

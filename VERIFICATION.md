@@ -68,6 +68,7 @@ one, add a row to the table above with the date and what you saw.
 | Ramped power on score lines | `docs/fill-and-ramp.md`, "Trying them on the laser" | Needs `$32=1`. May show little difference with `M4`; see that document. |
 | What Pause does with the beam | `SAFETY.md`, last item of the checklist | If Pause leaves the beam on, do not rely on it: use STOP. |
 | Phone Unlock after STOP (Alarm recovery) | `STATUS.md`, "LATEST (2026-12-07)" checklist | Needs a real FluidNC board and an iPhone. Confirm Unlock sends only `$X`, never resumes the job, and that the page does not claim readiness until the controller reports Idle. |
+| Phone Frame with laser on | `STATUS.md`, "LATEST (2026-12-07, follow-up)" checklist | Needs a real FluidNC board and an iPhone. Confirm the option is off on every load, uses the paired power, asks before firing, and that STOP cuts the beam. |
 | Material presets | | The starter presets are conservative starting points, not tuned values. |
 
 ## Other things not verified
