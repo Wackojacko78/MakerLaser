@@ -36,7 +36,10 @@ pub trait Controller: Send {
     /// Declares the head's current position to be the work origin (X0 Y0). Jobs are
     /// absolute, so on machines without homing this is how the bed corner is defined.
     fn set_origin(&mut self) -> Result<()>;
-    /// Traces the rectangle with the laser **off**.
+    /// Traces the rectangle with the laser **off**. The controller acknowledges each move
+    /// when it is queued, so this does not prove that the frame has finished. The application
+    /// frames through the streamed program path instead (`run_frame` in apps/rust-core),
+    /// which waits for the controller to report Idle.
     fn frame(&mut self, min: (f64, f64), max: (f64, f64), feed_mm_min: f64) -> Result<()>;
     /// Sends one typed command (the console box) and returns the lines the controller printed in
     /// reply, for example the settings list for `$$`. Waits for the controller's `ok` or `error`.

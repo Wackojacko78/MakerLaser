@@ -29,10 +29,12 @@ the table below and reports any that are missing or no longer exist.
 | `raster_preview` | `assetId`, `params`, `maxDim` | PNG data URL | Dithered preview |
 | `generate_gcode` | | `GenerateResponse` | Segments, stats, safety, warnings, estimate |
 | `save_gcode` | `path` | | Last generated program |
-| `prepare_job` | | `PreparedJobManifest` | Snapshots the validated generated job for Send to Laser. Does not start, frame or transmit it |
+| `prepare_job` | `frameLaserPercent` (optional) | `PreparedJobManifest` | Snapshots the validated generated job for Send to Laser and carries the desktop's remembered framing power (0.1 to 5 %, default 1) into the phone session. Does not start, frame or transmit it |
 | `send_pairing` | | `SendPairing` | Desktop pairing information: the current token, port 39271 and conservative private LAN address candidates. Tauri-only; never exposed by the HTTP API |
 | `list_serial_ports` | | `{name, description}[]` | |
 | `machine_connect` | `port`, `baud`, `simulate` | | |
+| `machine_discover` | | `DiscoveryReport` | Searches this computer's bounded private IPv4 networks for controllers that answer a GRBL status query. Refused while connected or while a scan runs (`docs/connection.md`) |
+| `machine_discovery_cancel` | | | Stops scheduling new discovery probes; probes already in flight finish |
 | `machine_disconnect` | | | Refused during a job |
 | `machine_is_connected` | | `boolean` | |
 | `machine_status` | | `GrblStatus` | Fails fast ("busy") during a job |
@@ -151,8 +153,12 @@ Static assets return `Cache-Control: no-store`, `X-Content-Type-Options: nosniff
 and a strict `Content-Security-Policy` that permits only same-origin scripts, styles and
 connections and forbids framing. The page polls `GET /api/status` about once per second without
 overlapping requests, pauses while hidden, and disables jog/frame/start when the machine is busy,
-running, disconnected or the session has expired. Stop remains available while a job is running.
-A `401` after a replacement `prepare_job` shows the new-QR-code message and stops control attempts.
+running, disconnected, locked in `Alarm` or the session has expired. Stop remains available while a
+job is running. Unlock is available while the machine is idle, is highlighted in `Alarm`, and never
+starts a job or switches the laser on. Frame is laser-off unless the user ticks **Frame with laser
+on**; that option is never remembered, shows the paired power, and asks for confirmation before
+firing. A `401` after a replacement `prepare_job` shows the new-QR-code message and stops control
+attempts.
 
 
 | Method | Route | Body | Purpose |
@@ -160,9 +166,10 @@ A `401` after a replacement `prepare_job` shows the new-QR-code message and stop
 | `GET` | `/api/job` | none | The prepared job manifest and live capability flags |
 | `GET` | `/api/status` | none | Connection, busy and machine status; never queues behind a running job |
 | `POST` | `/api/jog` | `{ "dx": number, "dy": number, "feed": number }` | Jogs in screen directions with the prepared machine profile; absolute dx/dy at most 1000 mm, feed above zero and clamped to the machine maximum |
-| `POST` | `/api/frame` | none | Traces the prepared job's extent |
+| `POST` | `/api/frame` | none, or `{ "laser": boolean }` | Traces the prepared job's extent. With `{"laser":true}` it fires the laser at the desktop-paired framing power (never a phone-chosen power) |
 | `POST` | `/api/start` | none | Starts the prepared job |
 | `POST` | `/api/stop` | none | Stops or aborts the current job; works even after the prepared job was cleared |
+| `POST` | `/api/unlock` | none | Clears an `Alarm` lock (`$X`) through the desktop's controller; works even after the prepared job was cleared. It never starts, resumes or frames a job |
 
 `GET /api/job` returns:
 
@@ -175,11 +182,38 @@ A `401` after a replacement `prepare_job` shows the new-QR-code message and stop
   can_frame: boolean;
   can_jog: boolean;
   can_start: boolean;
+  frame_laser_percent: number; // the desktop's framing power; the phone shows it but cannot set it
 }
 ```
 
+`POST /api/frame` with no body is the ordinary laser-off frame. A JSON body may contain only
+`{"laser": true}` (or `false`): there is deliberately no power field. The S value comes from
+`frame_laser_percent` in the Send session and is capped by the same Rust rule as the desktop
+(5 % maximum). Any other field, including a power value, is a `400 bad_request`.
+
 `GET /api/status` returns `{ connected, busy, job_running, machine }`; `machine` is the usual
 `GrblStatus` or `null` while the controller is busy.
+
+`POST /api/unlock` returns more than a plain success, because an accepted request is not proof
+that the controller left `Alarm`:
+
+```ts
+{
+  ok: true;
+  outcome: 'unlocked' | 'not_ready' | 'sent';
+  machine_state: 'idle' | 'hold' | 'alarm' | ... | null;
+  message: string;
+}
+```
+
+- `unlocked`: the controller reports `Idle` after `$X`.
+- `not_ready`: `$X` was accepted, but the controller reports another non-Alarm state (`Hold`,
+  `Door`, ...). Resolve it before starting.
+- `sent`: `$X` was accepted, but the state could not be read back. The page says the command was
+  sent and asks the user to check the machine; it does not claim readiness.
+
+A controller that still reports `Alarm` returns `409 machine_locked`. A lost reply returns
+`409 machine_timeout`: the command may have reached the machine, so check it before retrying.
 
 Successful actions return `{ "ok": true }`. Errors have the shape:
 
@@ -192,7 +226,7 @@ Codes:
 - `401` `unauthorized`
 - `403` `forbidden`
 - `409` `no_prepared_job`, `not_frameable`, `not_startable`, `busy`, `machine_disconnected`,
-  `machine_error`
+  `machine_error`, `machine_locked`, `machine_timeout`
 - `413` `payload_too_large`
 - `500` `internal`
 

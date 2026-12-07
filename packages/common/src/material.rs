@@ -125,7 +125,9 @@ impl MaterialLibrary {
         MaterialLibrary {
             presets: vec![
                 MaterialPreset::new("3mm Plywood - Cut", LayerKind::Cut, 150.0, 100.0, 3),
-                MaterialPreset::new("3mm MDF - Cut", LayerKind::Cut, 120.0, 100.0, 4),
+                // Practical starting point on a TwoTrees TTS-55 Pro diode laser:
+                // 200 mm/min, full power, two passes for 3 mm MDF.
+                MaterialPreset::new("3mm MDF - Cut", LayerKind::Cut, 200.0, 100.0, 2),
                 MaterialPreset::new("Cardboard - Cut", LayerKind::Cut, 600.0, 100.0, 1),
                 MaterialPreset::new(
                     "Cardboard - Score (fold line)",
@@ -404,6 +406,59 @@ mod tests {
         let lib = MaterialLibrary::default_starter_set();
         let back = MaterialLibrary::from_json(&lib.to_json().unwrap()).unwrap();
         assert_eq!(back, lib);
+    }
+
+    #[test]
+    fn the_3mm_mdf_cut_preset_is_the_tested_starting_point() {
+        let library = MaterialLibrary::default_starter_set();
+        let matches: Vec<_> = library
+            .presets
+            .iter()
+            .filter(|preset| preset.name == "3mm MDF - Cut")
+            .collect();
+        assert_eq!(matches.len(), 1, "no duplicate 3mm MDF preset");
+        let mdf = matches[0];
+        assert_eq!(mdf.for_layer_kind, LayerKind::Cut);
+        // Power is a percentage of the machine maximum: full power is 100.0, not 1.0.
+        assert_eq!(
+            (mdf.speed_mm_min, mdf.power_percent, mdf.passes),
+            (200.0, 100.0, 2)
+        );
+    }
+
+    #[test]
+    fn a_customised_mdf_preset_is_not_overwritten_by_the_starter_set() {
+        let library = MaterialLibrary {
+            presets: vec![MaterialPreset::new(
+                "3mm MDF - Cut",
+                LayerKind::Cut,
+                150.0,
+                55.0,
+                3,
+            )],
+        };
+
+        let back = MaterialLibrary::from_json(&library.to_json().unwrap()).unwrap();
+
+        assert_eq!(
+            (
+                back.presets[0].speed_mm_min,
+                back.presets[0].power_percent,
+                back.presets[0].passes
+            ),
+            (150.0, 55.0, 3),
+            "a user's own preset keeps its values"
+        );
+        let starter = MaterialLibrary::default_starter_set();
+        let mdf = starter
+            .presets
+            .iter()
+            .find(|preset| preset.name == "3mm MDF - Cut")
+            .unwrap();
+        assert_eq!(
+            (mdf.speed_mm_min, mdf.power_percent, mdf.passes),
+            (200.0, 100.0, 2)
+        );
     }
 
     #[test]

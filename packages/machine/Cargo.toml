@@ -12,3 +12,7 @@ serde.workspace = true
 thiserror.workspace = true
 log.workspace = true
 serialport = "4"
+if-addrs = "0.13"
+
+[dev-dependencies]
+serde_json.workspace = true

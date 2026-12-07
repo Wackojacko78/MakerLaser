@@ -16,6 +16,8 @@ use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
+
 use crate::error::{MachineError, Result};
 use crate::grbl::{lock, ByteSink, Link, SharedWriter};
 
@@ -40,9 +42,16 @@ pub(crate) const OP_PING: u8 = 0x9;
 pub(crate) const OP_PONG: u8 = 0xA;
 
 /// How to reach a network controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The serialized names deliberately match `ConnectionKind` in `makerlaser-common`
+/// (`"websocket"` / `"telnet"`): the discovery report is fed straight into the front end's
+/// saved connection settings. Serde's snake_case would turn `WebSocket` into `"web_socket"`,
+/// which the UI does not recognise as a network connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum NetProtocol {
+    #[serde(rename = "websocket")]
     WebSocket,
+    #[serde(rename = "telnet")]
     Telnet,
 }
 
@@ -122,6 +131,28 @@ pub(crate) fn is_webui_message(text: &str) -> bool {
     ["PING:", "CURRENT_ID:", "ACTIVE_ID:", "DHT:"]
         .iter()
         .any(|p| t.starts_with(p))
+}
+
+/// Adds a WebSocket text frame to the line buffer, dropping FluidNC web interface messages.
+///
+/// FluidNC can put a WebUI message and a GRBL reply in the same text frame, so the filter is
+/// applied line by line: dropping a whole frame that merely starts with `CURRENT_ID:` would
+/// also throw away the `ok` or status report after it. A trailing fragment without a newline
+/// is kept unless it is itself a complete WebUI message.
+fn append_text_payload(text: &mut Vec<u8>, payload: &[u8]) {
+    let mut start = 0;
+    while let Some(offset) = payload[start..].iter().position(|&b| b == b'\n') {
+        let end = start + offset + 1;
+        let line = &payload[start..end];
+        if !is_webui_message(&String::from_utf8_lossy(line)) {
+            text.extend_from_slice(line);
+        }
+        start = end;
+    }
+    let rest = &payload[start..];
+    if !rest.is_empty() && !is_webui_message(&String::from_utf8_lossy(rest)) {
+        text.extend_from_slice(rest);
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -248,6 +279,7 @@ fn websocket_handshake(
     host: &str,
     port: u16,
     rng: &mut Rng,
+    handshake_timeout: Duration,
 ) -> Result<Vec<u8>> {
     let mut key = [0u8; 16];
     for c in key.chunks_mut(4) {
@@ -255,7 +287,7 @@ fn websocket_handshake(
     }
     stream.write_all(handshake_request(host, port, &base64(&key)).as_bytes())?;
 
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let deadline = Instant::now() + handshake_timeout;
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -348,6 +380,17 @@ pub(crate) struct NetLink {
 impl NetLink {
     /// Connects and, for a WebSocket, runs the handshake. `port` 0 means the usual port.
     pub(crate) fn connect(protocol: NetProtocol, host: &str, port: u16) -> Result<NetLink> {
+        Self::connect_with_timeouts(protocol, host, port, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT)
+    }
+
+    /// The same connection with shorter limits, for discovery's many quick probes.
+    pub(crate) fn connect_with_timeouts(
+        protocol: NetProtocol,
+        host: &str,
+        port: u16,
+        connect_timeout: Duration,
+        handshake_timeout: Duration,
+    ) -> Result<NetLink> {
         let host = host.trim();
         let port = if port == 0 {
             protocol.default_port()
@@ -367,7 +410,7 @@ impl NetLink {
         let mut last_error: Option<std::io::Error> = None;
         let mut connected: Option<TcpStream> = None;
         for a in &addrs {
-            match TcpStream::connect_timeout(a, CONNECT_TIMEOUT) {
+            match TcpStream::connect_timeout(a, connect_timeout) {
                 Ok(s) => {
                     connected = Some(s);
                     break;
@@ -390,7 +433,8 @@ impl NetLink {
         let mut rng = Rng::new();
         let mut decoder = FrameDecoder::default();
         if protocol == NetProtocol::WebSocket {
-            let leftover = websocket_handshake(&mut stream, host, port, &mut rng)?;
+            let leftover =
+                websocket_handshake(&mut stream, host, port, &mut rng, handshake_timeout)?;
             decoder.feed(&leftover);
         }
 
@@ -445,11 +489,7 @@ impl NetLink {
                 self.decoder.feed(bytes);
                 while let Some(frame) = self.decoder.next_frame()? {
                     match frame.opcode {
-                        OP_TEXT => {
-                            if !is_webui_message(&String::from_utf8_lossy(&frame.payload)) {
-                                self.text.extend_from_slice(&frame.payload);
-                            }
-                        }
+                        OP_TEXT => append_text_payload(&mut self.text, &frame.payload),
                         OP_BINARY | OP_CONTINUATION => self.text.extend_from_slice(&frame.payload),
                         OP_PING => {
                             lock(&self.writer)?.pong(&frame.payload)?;
@@ -688,6 +728,41 @@ mod tests {
         assert!(!is_webui_message("ok"));
         assert!(!is_webui_message("<Idle|MPos:0.000,0.000,0.000>"));
         assert!(!is_webui_message("[MSG:INFO: Connected]"));
+    }
+
+    #[test]
+    fn a_bundled_webui_text_frame_keeps_the_grbl_lines_after_it() {
+        let mut text = Vec::new();
+        append_text_payload(
+            &mut text,
+            b"CURRENT_ID:0\nok\r\n<Idle|MPos:1.000,2.000,0.000>\r\n",
+        );
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            "ok\r\n<Idle|MPos:1.000,2.000,0.000>\r\n"
+        );
+    }
+
+    #[test]
+    fn a_final_webui_message_without_a_newline_is_still_dropped() {
+        let mut text = Vec::new();
+        append_text_payload(&mut text, b"ok\r\nPING:5000:5000");
+        assert_eq!(std::str::from_utf8(&text).unwrap(), "ok\r\n");
+
+        text.clear();
+        append_text_payload(&mut text, b"CURRENT_ID:0");
+        assert!(text.is_empty());
+    }
+
+    #[test]
+    fn a_partial_grbl_line_is_kept_until_the_next_frame_completes_it() {
+        let mut text = Vec::new();
+        append_text_payload(&mut text, b"<Idle|MPos:1.0");
+        append_text_payload(&mut text, b"00,2.000,0.000>\r\n");
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            "<Idle|MPos:1.000,2.000,0.000>\r\n"
+        );
     }
 
     // ---- fake FluidNC servers ----
@@ -1048,5 +1123,20 @@ mod tests {
         );
         assert!(!link.is_open(), "a lost link must report closed");
         assert!(start.elapsed() >= PROBE_AFTER + LOST_AFTER - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_discovery_wire_names_match_the_connection_kind_names() {
+        // The discovery report goes straight into the front end's ConnectionSettings, whose
+        // ConnectionKind accepts exactly "websocket" and "telnet". Serde's snake_case would
+        // otherwise turn WebSocket into "web_socket" and the UI would treat it as Telnet.
+        assert_eq!(
+            serde_json::to_string(&NetProtocol::WebSocket).unwrap(),
+            "\"websocket\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NetProtocol::Telnet).unwrap(),
+            "\"telnet\""
+        );
     }
 }

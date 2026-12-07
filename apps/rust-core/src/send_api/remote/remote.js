@@ -74,17 +74,60 @@ export function controlAvailability({
   connected,
   busy,
   jobRunning,
+  machineState,
   canJog,
   canFrame,
   canStart,
 }) {
   const idle = !expired && !networkError && !working && connected && !busy && !jobRunning;
+  // An Alarm locks out motion and G-code, so Frame, Start and Jog must not look available
+  // even if the prepared-job flags have not caught up yet. Unlock is exactly for this state.
+  const locked = machineState === 'alarm';
   return {
-    jog: idle && canJog === true,
-    frame: idle && canFrame === true,
-    start: idle && canStart === true,
+    jog: idle && !locked && canJog === true,
+    frame: idle && !locked && canFrame === true,
+    start: idle && !locked && canStart === true,
+    unlock: idle,
     // Stop stays reachable until the session itself expires, even while reconnecting.
     stop: !expired,
+  };
+}
+
+/** Maps an unlock API result to what the phone shows. Only a controller-reported state can
+ *  turn this into a success message; an accepted HTTP request on its own cannot. */
+export function unlockFeedback(result) {
+  const data = result && result.data;
+  if (result && result.ok && data && typeof data.outcome === 'string') {
+    const state =
+      typeof data.machine_state === 'string'
+        ? data.machine_state.toUpperCase()
+        : 'not read';
+    const diagnostic = `Command $X · machine state: ${state}`;
+    if (data.outcome === 'unlocked') {
+      return {
+        tone: 'ok',
+        message:
+          data.message ||
+          'Machine unlocked. Check the head position before framing or starting.',
+        diagnostic,
+      };
+    }
+    return {
+      tone: 'warn',
+      message:
+        data.message ||
+        'Unlock was sent, but recovery is not confirmed. Check the machine display.',
+      diagnostic,
+    };
+  }
+  const code =
+    data && data.error && typeof data.error.code === 'string'
+      ? data.error.code
+      : 'request_failed';
+  return {
+    tone: 'danger',
+    message: apiErrorMessage(result),
+    diagnostic: `Command $X · HTTP ${result ? result.status : 'no response'} · ${code}`,
   };
 }
 
@@ -194,9 +237,11 @@ export function createApi(token, fetchImpl = (...args) => fetch(...args)) {
     job: () => request('GET', '/api/job'),
     status: () => request('GET', '/api/status'),
     jog: (move) => request('POST', '/api/jog', move),
-    frame: () => request('POST', '/api/frame'),
+    frame: (laser = false) =>
+      laser ? request('POST', '/api/frame', { laser: true }) : request('POST', '/api/frame'),
     start: () => request('POST', '/api/start'),
     stop: () => request('POST', '/api/stop'),
+    unlock: () => request('POST', '/api/unlock'),
   };
 }
 
@@ -249,6 +294,11 @@ function main() {
   let lastConnected = null;
   let lastJobRunning = null;
   let lastBusy = null;
+  let stopSent = false;
+  let unlockPending = false;
+  let unlockState = null;
+  // Never persisted: a reload, reopen or new pairing always starts with the laser off.
+  let laserFrame = false;
 
   if (fromHash) {
     saveToken(storage, fromHash);
@@ -265,7 +315,16 @@ function main() {
   }
 
   const api = createApi(token);
-  const startGate = createStartGate(() => runAction(() => api.start()));
+  const startGate = createStartGate(async () => {
+    const result = await runAction(() => api.start());
+    if (result && result.ok) {
+      stopSent = false;
+      unlockState = null;
+      renderUnlock();
+    }
+    return result;
+  });
+  const frameGate = createStartGate(() => runAction(() => api.frame(true)));
   const stepButtons = [];
 
   function setText(id, text) {
@@ -290,6 +349,7 @@ function main() {
   function expire(message) {
     if (expired) return;
     expired = true;
+    laserFrame = false;
     clearToken(storage);
     loop.stop();
     const element = byId('expired');
@@ -299,6 +359,7 @@ function main() {
     }
     clearError();
     renderConnection();
+    renderUnlock();
     applyControls();
   }
 
@@ -373,6 +434,37 @@ function main() {
     setText('job-state', jobText);
   }
 
+  function machineStateName() {
+    const machine = status && status.machine;
+    return machine && typeof machine.state === 'string' ? machine.state : '';
+  }
+
+  /** The framing power the desktop paired, or null when the job details are not loaded. */
+  function framePowerPercent() {
+    const value = job && job.frame_laser_percent;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  function framePowerLabel() {
+    const value = framePowerPercent();
+    return value === null ? 'the desktop’s power' : `${value}%`;
+  }
+
+  function renderFrameLaser() {
+    const box = byId('frame-laser');
+    if (box) box.checked = laserFrame;
+    const option = byId('frame-laser-option');
+    if (option) option.classList.toggle('armed', laserFrame);
+    const power = byId('frame-laser-power');
+    if (power) {
+      const value = framePowerPercent();
+      power.textContent = value === null ? '' : `· ${value}%`;
+    }
+    const hint = byId('frame-laser-hint');
+    if (hint) hint.hidden = !laserFrame;
+    setText('frame-confirm-power', framePowerLabel());
+  }
+
   function applyControls() {
     const available = controlAvailability({
       expired,
@@ -381,6 +473,7 @@ function main() {
       connected: Boolean(status && status.connected),
       busy: Boolean(status && status.busy),
       jobRunning: Boolean(status && status.job_running),
+      machineState: machineStateName(),
       canJog: Boolean(job && job.can_jog),
       canFrame: Boolean(job && job.can_frame),
       canStart: Boolean(job && job.can_start),
@@ -391,7 +484,6 @@ function main() {
       ['jog-down', available.jog],
       ['jog-left', available.jog],
       ['jog-right', available.jog],
-      ['frame', available.frame],
       ['start', available.start],
     ]) {
       const button = byId(id);
@@ -399,8 +491,94 @@ function main() {
     }
     for (const button of stepButtons) button.disabled = !available.jog;
 
+    const frameButton = byId('frame');
+    if (frameButton) {
+      frameButton.disabled = !available.frame;
+      frameButton.textContent = laserFrame ? 'Frame (laser on)' : 'Frame';
+      frameButton.classList.toggle('frame-laser', laserFrame);
+    }
+    const frameLaserBox = byId('frame-laser');
+    if (frameLaserBox) {
+      // Turning the laser off stays possible even when framing is not available.
+      frameLaserBox.disabled =
+        expired || working || (!available.frame && !laserFrame);
+    }
+    renderFrameLaser();
+
+    const unlock = byId('unlock');
+    if (unlock) {
+      unlock.disabled = !available.unlock;
+      unlock.textContent = unlockPending ? 'Unlocking…' : 'Unlock machine';
+      unlock.setAttribute('aria-busy', unlockPending ? 'true' : 'false');
+    }
+
     const stop = byId('stop');
     if (stop) stop.disabled = !available.stop;
+  }
+
+  function renderUnlock() {
+    const card = byId('recovery');
+    const current = machineStateName();
+    const connected = Boolean(status && status.connected);
+    if (card) {
+      card.classList.toggle(
+        'attention',
+        !expired && (current === 'alarm' || stopSent),
+      );
+    }
+
+    const stateLabel = byId('recovery-state');
+    if (stateLabel) {
+      if (expired) stateLabel.textContent = 'Session expired';
+      else if (!status) stateLabel.textContent = 'Waiting for status';
+      else if (!connected) stateLabel.textContent = 'Disconnected';
+      else stateLabel.textContent = current ? current.toUpperCase() : 'State unknown';
+    }
+
+    const help = byId('recovery-help');
+    if (help) {
+      if (expired) {
+        help.textContent = EXPIRED_MESSAGE;
+      } else if (!status) {
+        help.textContent = 'Waiting for the machine status.';
+      } else if (!connected) {
+        help.textContent = 'Connect the machine in MakerLaser before unlocking.';
+      } else if (current === 'alarm') {
+        help.textContent =
+          'The machine is in Alarm and will not move or start until it is unlocked. Clear anything blocking the head, then press Unlock machine.';
+      } else if (stopSent) {
+        help.textContent =
+          'STOP was sent. If the machine display shows an alarm, press Unlock machine. Unlock never restarts the job.';
+      } else {
+        help.textContent =
+          'Only needed after an Alarm or a Stop that locked the controller. Unlock never starts the job or the laser.';
+      }
+    }
+
+    const feedback = byId('unlock-feedback');
+    if (feedback) {
+      if (unlockState) {
+        feedback.textContent = unlockState.message;
+        feedback.className = `feedback ${unlockState.tone}`;
+        feedback.hidden = false;
+      } else {
+        feedback.textContent = '';
+        feedback.hidden = true;
+      }
+    }
+
+    const details = byId('unlock-details');
+    const diagnostic = byId('unlock-diagnostic');
+    if (details && diagnostic) {
+      if (unlockState && unlockState.diagnostic) {
+        diagnostic.textContent = unlockState.diagnostic;
+        details.hidden = false;
+      } else {
+        details.open = false;
+        details.hidden = true;
+        diagnostic.textContent = '';
+      }
+    }
   }
 
   async function loadJob() {
@@ -438,6 +616,7 @@ function main() {
     }
     renderStatus();
     renderConnection();
+    renderUnlock();
 
     // The job's can_* flags depend on the machine and the desktop's user origin, so refresh them
     // periodically (and immediately after a connection or run-state change). Five status ticks
@@ -460,6 +639,7 @@ function main() {
   async function refreshState() {
     await loadJob();
     applyControls();
+    renderUnlock();
   }
 
   // STOP deliberately bypasses the `working` lock: it must still reach the machine while a jog,
@@ -469,8 +649,14 @@ function main() {
     try {
       const result = await api.stop();
       if (handleExpired(result)) return;
-      if (!result.ok) showError(apiErrorMessage(result));
-      else clearError();
+      if (!result.ok) {
+        showError(apiErrorMessage(result));
+      } else {
+        clearError();
+        // Stop soft-resets the controller, which can leave it in Alarm. Keep the recovery
+        // guidance up until Unlock or a fresh Start resolves it.
+        stopSent = true;
+      }
     } catch {
       showError('Could not reach MakerLaser. Check the Wi-Fi connection.');
     }
@@ -478,22 +664,63 @@ function main() {
   }
 
   async function runAction(action) {
-    if (expired || working) return;
+    if (expired || working) return undefined;
     if (networkError) {
       showError('MakerLaser is not reachable. Check the Wi-Fi connection and try again.');
-      return;
+      return undefined;
     }
     working = true;
     applyControls();
+    let outcome;
     try {
       const result = await action();
-      if (handleExpired(result)) return;
+      outcome = result;
+      if (handleExpired(result)) return undefined;
       if (!result.ok) showError(apiErrorMessage(result));
       else clearError();
     } catch {
       showError('Could not reach MakerLaser. Check the Wi-Fi connection.');
     } finally {
       working = false;
+      await refreshState();
+    }
+    return outcome;
+  }
+
+  // Unlock deliberately goes through the same `working` guard as every other action, so a
+  // double tap (or a tap while another request is outstanding) cannot submit it twice.
+  async function unlockMachine() {
+    if (expired || working) return;
+    if (networkError) {
+      showError('MakerLaser is not reachable. Check the Wi-Fi connection and try again.');
+      return;
+    }
+    working = true;
+    unlockPending = true;
+    unlockState = null;
+    applyControls();
+    renderUnlock();
+    try {
+      const result = await api.unlock();
+      if (handleExpired(result)) return;
+      unlockState = unlockFeedback(result);
+      if (result.ok) {
+        clearError();
+        const outcome = result.data && result.data.outcome;
+        if (outcome === 'unlocked' || outcome === 'not_ready') stopSent = false;
+      } else {
+        showError(apiErrorMessage(result));
+      }
+    } catch {
+      unlockState = {
+        tone: 'danger',
+        message: 'Could not reach MakerLaser. Check the Wi-Fi connection.',
+        diagnostic: 'Command $X · no HTTP response; it may not have been sent.',
+      };
+      showError(unlockState.message);
+    } finally {
+      working = false;
+      unlockPending = false;
       await refreshState();
     }
   }
@@ -531,7 +758,46 @@ function main() {
   wireJog('jog-right', 1, 0);
 
   const frameButton = byId('frame');
-  if (frameButton) frameButton.addEventListener('click', () => void runAction(() => api.frame()));
+  if (frameButton) {
+    frameButton.addEventListener('click', () => {
+      if (frameButton.disabled) return;
+      if (!laserFrame) {
+        void runAction(() => api.frame(false));
+        return;
+      }
+      // Laser-on framing always asks first, even when the option was left on.
+      setText('frame-confirm-power', framePowerLabel());
+      const backdrop = byId('frame-backdrop');
+      if (backdrop) backdrop.hidden = false;
+      frameGate.arm();
+    });
+  }
+
+  const frameLaserBox = byId('frame-laser');
+  if (frameLaserBox) {
+    frameLaserBox.addEventListener('change', () => {
+      laserFrame = Boolean(frameLaserBox.checked);
+      applyControls();
+    });
+  }
+
+  const frameCancel = byId('frame-cancel');
+  if (frameCancel) {
+    frameCancel.addEventListener('click', () => {
+      frameGate.cancel();
+      const backdrop = byId('frame-backdrop');
+      if (backdrop) backdrop.hidden = true;
+    });
+  }
+
+  const frameConfirm = byId('frame-confirm');
+  if (frameConfirm) {
+    frameConfirm.addEventListener('click', () => {
+      const backdrop = byId('frame-backdrop');
+      if (backdrop) backdrop.hidden = true;
+      void frameGate.confirm();
+    });
+  }
 
   const startButton = byId('start');
   if (startButton) {
@@ -565,6 +831,9 @@ function main() {
   const stopButton = byId('stop');
   if (stopButton) stopButton.addEventListener('click', () => void stopNow());
 
+  const unlockButton = byId('unlock');
+  if (unlockButton) unlockButton.addEventListener('click', () => void unlockMachine());
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) loop.pause();
     else loop.resume();
@@ -578,6 +847,7 @@ function main() {
   }
 
   renderConnection();
+  renderUnlock();
   applyControls();
   void loadJob();
   if (document.hidden) loop.pause();

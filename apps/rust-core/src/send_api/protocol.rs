@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use makerlaser_machine::GrblStatus;
+use makerlaser_machine::{GrblStatus, MachineState};
 use serde::{Deserialize, Serialize};
 
 use crate::prepared::PreparedJobManifest;
@@ -52,6 +52,17 @@ pub(crate) struct JobResponse {
     pub can_frame: bool,
     pub can_jog: bool,
     pub can_start: bool,
+    /// The desktop's remembered framing power for this session. The phone shows it but cannot
+    /// change it; laser-on framing is requested with a boolean, not with a power value.
+    pub frame_laser_percent: f64,
+}
+
+/// The optional body of `POST /api/frame`. There is deliberately no power field: the power is
+/// the desktop's value held in the Send session.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FrameRequest {
+    pub laser: bool,
 }
 
 #[derive(Serialize)]
@@ -60,6 +71,27 @@ pub(crate) struct StatusResponse {
     pub busy: bool,
     pub job_running: bool,
     pub machine: Option<GrblStatus>,
+}
+
+/// What the machine reported after an accepted unlock. `ok` only means the request reached
+/// the controller; `outcome` says whether recovery was actually confirmed.
+#[derive(Serialize)]
+pub(crate) struct UnlockResponse {
+    pub ok: bool,
+    pub outcome: UnlockOutcome,
+    pub machine_state: Option<MachineState>,
+    pub message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnlockOutcome {
+    /// The controller left Alarm and reports Idle.
+    Unlocked,
+    /// The controller left Alarm but is not Idle (Hold, Door, ...).
+    NotReady,
+    /// `$X` was accepted, but the state could not be read back.
+    Sent,
 }
 
 #[derive(Deserialize)]

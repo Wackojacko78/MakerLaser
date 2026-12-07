@@ -14,15 +14,14 @@ use makerlaser_common::machine::{ConnectionKind, ConnectionSettings};
 use makerlaser_common::project::{JobOrigin, StartFrom};
 use makerlaser_common::{BoundingBox, MachineProfile, ProjectFile};
 use makerlaser_machine::{
-    AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, NetProtocol, Simulator,
+    AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, MachineState, NetProtocol,
+    Simulator,
 };
 use serde::Serialize;
 use tauri::{Emitter, State};
 
 use crate::console::{changes_machine_coordinates, check_console_line};
-use crate::placement::{
-    frame_laser_s, frame_program, laser_frame_program, place_program, Placement,
-};
+use crate::placement::{frame_laser_s, frame_outline_program, place_program, Placement};
 use crate::prepared::PreparedJob;
 use crate::state::{fingerprint, lock, AppState, POISONED};
 
@@ -265,6 +264,15 @@ pub(crate) fn connect_machine(
         }
     }
     let mut controller = state.controller()?;
+    // Checked while the controller lock is held, and after the slow address parsing above, so a
+    // discovery start cannot slip in between this check and the actual connect. Discovery claims
+    // its slot before probing, and its blocker fails while this lock is held.
+    if state.discovery_active() {
+        return Err(
+            "A network search is running. Wait for it to finish or cancel it before connecting."
+                .to_string(),
+        );
+    }
     if controller.is_connected() {
         return Err("Already connected. Disconnect first.".to_string());
     }
@@ -366,10 +374,36 @@ pub fn machine_home(state: State<'_, AppState>) -> Result<(), String> {
     controller.home().map_err(|e| e.to_string())
 }
 
+/// The controller's state read back after `$X`.
+///
+/// `state` is `None` when the unlock command was accepted but the follow-up status query
+/// failed. Callers must then say that the command was sent, never that the machine is ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnlockReport {
+    pub state: Option<MachineState>,
+}
+
+/// Clears a FluidNC/GRBL alarm lock through the one controller connection and reads the state
+/// back. `$X` only clears a lock: this never jogs, frames, starts or resumes a program, and it
+/// never switches the laser on. A running job owns the controller, so unlock is refused then.
+pub(crate) fn unlock_machine(state: &AppState) -> Result<UnlockReport, String> {
+    if is_running(state) {
+        return Err("A job is running. Stop it before unlocking the machine.".to_string());
+    }
+    let mut controller = state.controller()?;
+    if !controller.is_connected() {
+        return Err("No machine or simulator is connected.".to_string());
+    }
+    controller.unlock().map_err(|e| e.to_string())?;
+    // `$X` waits for the controller's own ok/error reply. The status read afterwards is what
+    // says whether the lock really cleared; without it the result is only "sent".
+    let state = controller.query_status().ok().map(|status| status.state);
+    Ok(UnlockReport { state })
+}
+
 #[tauri::command(async)]
 pub fn machine_unlock(state: State<'_, AppState>) -> Result<(), String> {
-    let mut controller = state.controller()?;
-    controller.unlock().map_err(|e| e.to_string())
+    unlock_machine(&state).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -458,23 +492,33 @@ pub(crate) fn run_frame(
     relative: Option<Placement>,
     laser_s: Option<u32>,
 ) -> Result<(), String> {
+    // Every frame is a short program run like a job, whether or not the laser is on. Streaming
+    // waits for the controller to report Idle after the last move, so Frame cannot return while
+    // FluidNC is still in Run. The direct controller frame only waited for each line's `ok`,
+    // which is sent when the move is queued, not when it has finished.
+    //
+    // The program builder inserts M4 only for a laser-on frame and always ends with M5. An
+    // abort or an error soft-resets the controller, which switches the laser off.
+    let lines = frame_outline_program(min, max, feed_mm_min, relative.as_ref(), laser_s)?;
     let mut controller = state.controller()?;
-    // Laser off on the bed is the controller's own frame. Everything else is a short program run
-    // like a job: Start From relative to the head traces the outline around it and comes back, and
-    // with the laser on it is switched on only for the trace and off again before the return move.
-    // An abort or an error soft-resets the controller, which switches the laser off.
-    let lines = match (relative.as_ref(), laser_s) {
-        (None, None) => {
-            return controller
-                .frame(min, max, feed_mm_min)
-                .map_err(|e| e.to_string())
-        }
-        (Some(placement), None) => frame_program(min, max, feed_mm_min, placement)?,
-        (placement, Some(s)) => laser_frame_program(min, max, feed_mm_min, placement, s)?,
-    };
     let control = state.job_control.clone();
     control.reset();
+    let started = std::time::Instant::now();
+    log::debug!(
+        "frame: starting {} lines (laser_s={laser_s:?}, relative={})",
+        lines.len(),
+        relative.is_some()
+    );
     let outcome = controller.run_program(&lines, &control, &mut |_| {});
+    log::debug!(
+        "frame: request finished after {} ms ({})",
+        started.elapsed().as_millis(),
+        if outcome.is_ok() {
+            "ok".to_string()
+        } else {
+            format!("{:?}", outcome.as_ref().err())
+        }
+    );
     if outcome.is_err() {
         // The controller was reset: a remembered machine position may no longer be valid.
         state.clear_user_origin();
@@ -836,11 +880,323 @@ mod tests {
         assert!(!flag.load(Ordering::SeqCst));
     }
 
+    /// A controller that records what Unlock does to it and reports a fixed state.
+    struct UnlockTestController {
+        state: MachineState,
+        unlock_calls: Arc<std::sync::atomic::AtomicUsize>,
+        program_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl makerlaser_machine::Controller for UnlockTestController {
+        fn connect(&mut self, _port_name: &str, _baud_rate: u32) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn disconnect(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn is_connected(&self) -> bool {
+            true
+        }
+
+        fn query_status(&mut self) -> makerlaser_machine::Result<GrblStatus> {
+            Ok(GrblStatus {
+                state: self.state,
+                position: makerlaser_machine::Position3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                is_machine_position: true,
+                feed_rate_mm_min: 0.0,
+                spindle_value: 0.0,
+            })
+        }
+
+        fn jog(
+            &mut self,
+            _dx_mm: f64,
+            _dy_mm: f64,
+            _feed_mm_min: f64,
+        ) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn home(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn unlock(&mut self) -> makerlaser_machine::Result<()> {
+            self.unlock_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn set_origin(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn frame(
+            &mut self,
+            _min: (f64, f64),
+            _max: (f64, f64),
+            _feed_mm_min: f64,
+        ) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn run_program(
+            &mut self,
+            _lines: &[String],
+            _control: &makerlaser_machine::JobControl,
+            _on_event: &mut dyn FnMut(JobEvent<'_>),
+        ) -> makerlaser_machine::Result<()> {
+            self.program_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn realtime_handle(&self) -> Option<Arc<dyn makerlaser_machine::RealtimeControl>> {
+            None
+        }
+    }
+
+    fn state_with_controller(
+        machine_state: MachineState,
+    ) -> (
+        AppState,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let state = AppState::default();
+        let unlock_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let program_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        *state.controller.lock().unwrap() = Box::new(UnlockTestController {
+            state: machine_state,
+            unlock_calls: unlock_calls.clone(),
+            program_calls: program_calls.clone(),
+        });
+        (state, unlock_calls, program_calls)
+    }
+
+    #[test]
+    fn unlock_reports_the_controller_state_and_never_starts_a_program() {
+        let (state, unlock_calls, program_calls) = state_with_controller(MachineState::Idle);
+
+        let report = unlock_machine(&state).unwrap();
+
+        assert_eq!(report.state, Some(MachineState::Idle));
+        assert_ne!(report.state, Some(MachineState::Alarm));
+        assert_eq!(unlock_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            program_calls.load(Ordering::SeqCst),
+            0,
+            "unlock must never run a program"
+        );
+    }
+
+    #[test]
+    fn a_controller_that_stays_in_alarm_is_not_reported_as_unlocked() {
+        let (state, _, _) = state_with_controller(MachineState::Alarm);
+
+        let report = unlock_machine(&state).unwrap();
+
+        assert_eq!(report.state, Some(MachineState::Alarm));
+    }
+
+    #[test]
+    fn unlock_needs_a_connected_machine() {
+        let state = AppState::default();
+        let err = unlock_machine(&state).unwrap_err();
+        assert!(err.contains("No machine"), "{err}");
+    }
+
+    #[test]
+    fn unlock_is_refused_while_a_job_is_running() {
+        let (state, unlock_calls, _) = state_with_controller(MachineState::Alarm);
+        state.job_running.store(true, Ordering::SeqCst);
+
+        let err = unlock_machine(&state).unwrap_err();
+
+        assert!(err.contains("job is running"), "{err}");
+        assert_eq!(unlock_calls.load(Ordering::SeqCst), 0);
+    }
+
     fn prepared_state() -> AppState {
         let state = AppState::default();
         crate::state::install_test_job(&state, StartFrom::CurrentPosition);
         crate::prepared::prepare_current_job(&state).unwrap();
         state
+    }
+
+    /// Records which completion path Frame uses and exactly what it streams.
+    struct FrameTestController {
+        direct_frames: Arc<std::sync::atomic::AtomicUsize>,
+        programs: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        fail_program: bool,
+    }
+
+    impl makerlaser_machine::Controller for FrameTestController {
+        fn connect(&mut self, _port_name: &str, _baud_rate: u32) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn disconnect(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn is_connected(&self) -> bool {
+            true
+        }
+
+        fn query_status(&mut self) -> makerlaser_machine::Result<GrblStatus> {
+            Ok(GrblStatus {
+                state: MachineState::Idle,
+                position: makerlaser_machine::Position3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                is_machine_position: true,
+                feed_rate_mm_min: 0.0,
+                spindle_value: 0.0,
+            })
+        }
+
+        fn jog(
+            &mut self,
+            _dx_mm: f64,
+            _dy_mm: f64,
+            _feed_mm_min: f64,
+        ) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn home(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn unlock(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn set_origin(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn frame(
+            &mut self,
+            _min: (f64, f64),
+            _max: (f64, f64),
+            _feed_mm_min: f64,
+        ) -> makerlaser_machine::Result<()> {
+            self.direct_frames.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn run_program(
+            &mut self,
+            lines: &[String],
+            _control: &makerlaser_machine::JobControl,
+            _on_event: &mut dyn FnMut(JobEvent<'_>),
+        ) -> makerlaser_machine::Result<()> {
+            self.programs.lock().unwrap().push(lines.to_vec());
+            if self.fail_program {
+                return Err(MachineError::AlarmActive("test alarm".into()));
+            }
+            Ok(())
+        }
+
+        fn realtime_handle(&self) -> Option<Arc<dyn makerlaser_machine::RealtimeControl>> {
+            None
+        }
+    }
+
+    fn state_with_frame_controller(
+        fail_program: bool,
+    ) -> (
+        AppState,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    ) {
+        let state = AppState::default();
+        let direct_frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let programs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        *state.controller.lock().unwrap() = Box::new(FrameTestController {
+            direct_frames: direct_frames.clone(),
+            programs: programs.clone(),
+            fail_program,
+        });
+        (state, direct_frames, programs)
+    }
+
+    fn last_laser_command(program: &[String]) -> Option<&str> {
+        program
+            .iter()
+            .rev()
+            .map(|line| line.trim_start())
+            .find(|line| line.starts_with("M3") || line.starts_with("M4") || line.starts_with("M5"))
+    }
+
+    #[test]
+    fn normal_laser_off_frame_uses_the_completing_program_path() {
+        let (state, direct_frames, programs) = state_with_frame_controller(false);
+
+        run_frame(&state, (10.0, 20.0), (40.0, 60.0), 3000.0, None, None).unwrap();
+
+        assert_eq!(
+            direct_frames.load(Ordering::SeqCst),
+            0,
+            "the direct frame path never waits for the controller to return to Idle"
+        );
+        assert!(
+            !state.job_running.load(Ordering::SeqCst),
+            "Frame is not Start"
+        );
+        let programs = programs.lock().unwrap();
+        assert_eq!(programs.len(), 1);
+        let program = &programs[0];
+        assert!(
+            !program.iter().any(|line| {
+                let line = line.trim_start();
+                line.starts_with("M3") || line.starts_with("M4")
+            }),
+            "a laser-off frame must never enable the laser: {program:?}"
+        );
+        assert_eq!(last_laser_command(program), Some("M5"), "{program:?}");
+    }
+
+    #[test]
+    fn laser_on_frame_uses_the_same_path_with_the_limited_power() {
+        let (state, direct_frames, programs) = state_with_frame_controller(false);
+
+        run_frame(&state, (10.0, 20.0), (40.0, 60.0), 3000.0, None, Some(10)).unwrap();
+
+        assert_eq!(direct_frames.load(Ordering::SeqCst), 0);
+        let programs = programs.lock().unwrap();
+        let program = &programs[0];
+        assert!(program.iter().any(|line| line == "M4 S10"), "{program:?}");
+        assert_eq!(last_laser_command(program), Some("M5"), "{program:?}");
+    }
+
+    #[test]
+    fn a_failed_frame_is_an_error_and_forgets_the_user_origin() {
+        let (state, _, _) = state_with_frame_controller(true);
+        *state.user_origin.lock().unwrap() = Some((10.0, 20.0));
+
+        let err = run_frame(&state, (10.0, 20.0), (40.0, 60.0), 3000.0, None, None).unwrap_err();
+
+        assert!(err.contains("test alarm"), "{err}");
+        assert!(state.user_origin.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn frame_clears_a_previous_abort_before_streaming() {
+        let (state, _, _) = state_with_frame_controller(false);
+        state.job_control.request_abort();
+
+        run_frame(&state, (10.0, 20.0), (40.0, 60.0), 3000.0, None, None).unwrap();
+
+        assert!(!state.job_control.is_aborted());
     }
 
     fn assert_still_prepared(state: &AppState) {
@@ -978,6 +1334,23 @@ mod send_api_tests {
 
         connect_machine(&state, String::new(), 115_200, true).unwrap();
         assert_eq!(send_token(&state), first);
+    }
+
+    #[test]
+    fn unlock_keeps_the_prepared_job_and_the_send_token() {
+        let state = prepared_state();
+        let token = send_token(&state);
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+
+        let report = unlock_machine(&state).unwrap();
+
+        assert_eq!(report.state, Some(MachineState::Idle));
+        assert!(state.prepared.lock().unwrap().is_some());
+        assert_eq!(send_token(&state), token);
+        assert!(
+            !is_running(&state),
+            "unlock must not start the prepared job"
+        );
     }
 
     #[test]

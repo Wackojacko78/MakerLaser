@@ -14,6 +14,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::commands::machine_cmds::frame_rectangle;
+use crate::placement::{checked_frame_laser_percent, FRAME_LASER_DEFAULT_PERCENT};
 use crate::state::{fingerprint, lock, new_send_token, AppState, GeneratedJob, SendSession};
 
 /// An immutable snapshot of one validated generated job and the project that produced it.
@@ -154,16 +155,34 @@ impl PreparedJob {
 }
 
 /// Snapshots the current generated job, after checking it still matches the Rust project.
-/// The returned manifest contains no G-code.
+/// The returned manifest contains no G-code. Convenience for tests and callers that do not
+/// frame; the desktop command passes the remembered framing power instead.
+#[cfg(test)]
 pub(crate) fn prepare_current_job(state: &AppState) -> Result<PreparedJobManifest, String> {
-    let prepared = {
-        let generated = lock(&state.generated)?;
-        let job = generated
-            .as_ref()
-            .ok_or_else(|| "Generate the toolpath first.".to_string())?;
-        let project = lock(&state.project)?;
-        PreparedJob::from_consistent_generation(job, &project)?
+    prepare_current_job_with_frame_power(state, None)
+}
+
+/// Snapshots the current generated job and records the desktop's remembered framing power in
+/// the new Send session. `None` uses the safe default. The power is checked against the same
+/// limits as a laser-on frame before any state changes.
+pub(crate) fn prepare_current_job_with_frame_power(
+    state: &AppState,
+    frame_laser_percent: Option<f64>,
+) -> Result<PreparedJobManifest, String> {
+    let frame_laser_percent = match frame_laser_percent {
+        Some(percent) => checked_frame_laser_percent(percent)?,
+        None => FRAME_LASER_DEFAULT_PERCENT,
     };
+    // Keep `generated` and `project` locked until the snapshot is installed. Otherwise a
+    // concurrent generate/open could replace the job (and clear `prepared`) after this function
+    // read the old pair but before it publishes the snapshot, leaving the phone able to start
+    // job output the desktop has already replaced.
+    let generated = lock(&state.generated)?;
+    let job = generated
+        .as_ref()
+        .ok_or_else(|| "Generate the toolpath first.".to_string())?;
+    let project = lock(&state.project)?;
+    let prepared = PreparedJob::from_consistent_generation(job, &project)?;
 
     if !prepared
         .extent
@@ -187,6 +206,7 @@ pub(crate) fn prepare_current_job(state: &AppState) -> Result<PreparedJobManifes
     let session = SendSession {
         token: new_send_token(),
         prepared_id,
+        frame_laser_percent,
     };
     // Hold both locks before changing either, so requests cannot see a new job with the old
     // session or a new token with the old job.
@@ -197,9 +217,15 @@ pub(crate) fn prepare_current_job(state: &AppState) -> Result<PreparedJobManifes
     Ok(manifest)
 }
 
+/// Snapshots the job and records the desktop's current framing power for the phone remote.
+/// `frame_laser_percent` is optional so an older caller still works; it is never sent to the
+/// phone as a command, only used by the backend when the phone asks for laser-on framing.
 #[tauri::command(async)]
-pub fn prepare_job(state: State<'_, AppState>) -> Result<PreparedJobManifest, String> {
-    prepare_current_job(&state)
+pub fn prepare_job(
+    state: State<'_, AppState>,
+    frame_laser_percent: Option<f64>,
+) -> Result<PreparedJobManifest, String> {
+    prepare_current_job_with_frame_power(&state, frame_laser_percent)
 }
 
 #[cfg(test)]
@@ -207,6 +233,8 @@ mod tests {
     use super::*;
     use crate::commands::machine_cmds::relative_placement_for;
     use makerlaser_project::SafetyReport;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn preparing_without_generated_output_is_rejected() {
@@ -356,6 +384,38 @@ mod tests {
     }
 
     #[test]
+    fn preparation_keeps_the_generated_job_locked_until_the_snapshot_is_published() {
+        let state = Arc::new(AppState::default());
+        crate::state::install_test_job(&state, StartFrom::Absolute);
+
+        // Hold the publish slot so preparation stops just before installing its snapshot.
+        let prepared_slot = state.prepared.lock().unwrap();
+        let worker_state = Arc::clone(&state);
+        let worker = std::thread::spawn(move || prepare_current_job(&worker_state));
+
+        // While preparation waits to publish, it must still hold `generated`, so a concurrent
+        // generate/new/open cannot replace the job and then have the old snapshot installed
+        // after its clear.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut holds_generated = false;
+        while Instant::now() < deadline {
+            if state.generated.try_lock().is_err() {
+                holds_generated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            holds_generated,
+            "preparation released the generated job before publishing the snapshot"
+        );
+
+        drop(prepared_slot);
+        worker.join().unwrap().unwrap();
+        assert!(state.prepared.lock().unwrap().is_some());
+    }
+
+    #[test]
     fn preparing_again_replaces_the_previous_snapshot() {
         let state = AppState::default();
         crate::state::install_test_job(&state, StartFrom::Absolute);
@@ -366,6 +426,43 @@ mod tests {
         assert_ne!(first.id, second.id);
         let prepared = state.prepared.lock().unwrap();
         assert_eq!(prepared.as_ref().unwrap().id, second.id);
+    }
+
+    #[test]
+    fn the_desktop_framing_power_is_carried_into_the_send_session() {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, StartFrom::Absolute);
+
+        prepare_current_job_with_frame_power(&state, Some(3.5)).unwrap();
+
+        let session = state.send_session.lock().unwrap();
+        assert_eq!(session.as_ref().unwrap().frame_laser_percent, 3.5);
+    }
+
+    #[test]
+    fn preparation_without_a_framing_power_uses_the_safe_default() {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, StartFrom::Absolute);
+
+        prepare_current_job(&state).unwrap();
+
+        let session = state.send_session.lock().unwrap();
+        assert_eq!(
+            session.as_ref().unwrap().frame_laser_percent,
+            crate::placement::FRAME_LASER_DEFAULT_PERCENT
+        );
+    }
+
+    #[test]
+    fn an_out_of_range_framing_power_is_refused_before_anything_is_prepared() {
+        let state = AppState::default();
+        crate::state::install_test_job(&state, StartFrom::Absolute);
+
+        let err = prepare_current_job_with_frame_power(&state, Some(50.0)).unwrap_err();
+
+        assert!(err.contains("framing laser power"), "{err}");
+        assert!(state.prepared.lock().unwrap().is_none());
+        assert!(state.send_session.lock().unwrap().is_none());
     }
 
     #[test]

@@ -181,6 +181,19 @@ the red **STOP** is always available while a job is running. The phone never tal
 MakerLaser Desktop remains the only machine connection. Running Send to Laser again creates a new
 session and the old phone page stops working; scan the new QR code.
 
+After **STOP**, the controller can stay locked in **Alarm**. The phone then highlights **Machine
+recovery**: clear whatever caused the alarm and press **Unlock machine**. This sends only the GRBL
+unlock command (`$X`). It never restarts the stopped job, moves the head, frames or switches the
+laser on. The page reports whether the controller confirmed Idle or only that the command was
+sent; wait for **IDLE** before framing or starting again. Jog, Frame and Start stay disabled while
+the machine reports Alarm.
+
+To see where the job will land on the material, tick **Frame with laser on** next to Frame. The
+phone shows the framing power paired from the desktop (0.1 to 5 %) and cannot change it. The
+option is off every time the page is opened and is not remembered; pressing Frame then asks for
+confirmation. Even at low power the beam is an eye hazard, so wear your laser glasses and keep the
+area clear. Leave it off for ordinary laser-off framing.
+
 ## 11. Save
 
 **Save** writes a `.mlp` project (artwork, layers, machine and settings, with the images inside).

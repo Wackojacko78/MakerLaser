@@ -1,3 +1,4 @@
+import { LaserDiscoveryPanel } from '@/components/LaserDiscoveryPanel';
 import { NumberField } from '@/components/NumberField';
 import {
   CONNECTION_KINDS,
@@ -69,6 +70,8 @@ export function MachineConnectionFields() {
           <span className="hint">{problems.length > 0 ? problems.join(' ') : `${describeConnection(c)}. ${NETWORK_HINT}`}</span>
         </>
       )}
+      <label>Find lasers</label>
+      <LaserDiscoveryPanel />
     </>
   );
 }

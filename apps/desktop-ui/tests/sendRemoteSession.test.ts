@@ -14,6 +14,7 @@ import {
   loadToken,
   saveToken,
   tokenFromHash,
+  unlockFeedback,
 } from '../../rust-core/src/send_api/remote/remote.js';
 
 function storage() {
@@ -68,6 +69,7 @@ describe('phone remote controls', () => {
     connected: true,
     busy: false,
     jobRunning: false,
+    machineState: 'idle',
     canJog: true,
     canFrame: true,
     canStart: true,
@@ -78,6 +80,7 @@ describe('phone remote controls', () => {
       jog: true,
       frame: true,
       start: true,
+      unlock: true,
       stop: true,
     });
   });
@@ -87,6 +90,7 @@ describe('phone remote controls', () => {
       jog: false,
       frame: false,
       start: false,
+      unlock: false,
       stop: true,
     });
   });
@@ -96,6 +100,7 @@ describe('phone remote controls', () => {
       jog: false,
       frame: false,
       start: false,
+      unlock: false,
       stop: true,
     });
   });
@@ -105,8 +110,35 @@ describe('phone remote controls', () => {
       jog: false,
       frame: false,
       start: false,
+      unlock: false,
       stop: false,
     });
+  });
+
+  it('blocks motion and start in Alarm but keeps Unlock and Stop available', () => {
+    expect(controlAvailability({ ...idle, machineState: 'alarm' })).toEqual({
+      jog: false,
+      frame: false,
+      start: false,
+      unlock: true,
+      stop: true,
+    });
+  });
+
+  it('blocks a second action while one is pending', () => {
+    expect(controlAvailability({ ...idle, working: true })).toEqual({
+      jog: false,
+      frame: false,
+      start: false,
+      unlock: false,
+      stop: true,
+    });
+  });
+
+  it('keeps Unlock available when the machine state is not known', () => {
+    const value = controlAvailability({ ...idle, machineState: undefined });
+    expect(value.unlock).toBe(true);
+    expect(value.jog).toBe(true);
   });
 
   it('keeps jog bounded to the fixed steps and feed', () => {
@@ -132,6 +164,55 @@ describe('phone remote controls', () => {
   });
 });
 
+describe('phone unlock feedback', () => {
+  it('reports a confirmed unlock as success with the machine state', () => {
+    const feedback = unlockFeedback({
+      status: 200,
+      ok: true,
+      data: {
+        ok: true,
+        outcome: 'unlocked',
+        machine_state: 'idle',
+        message: 'The machine is unlocked.',
+      },
+    });
+    expect(feedback.tone).toBe('ok');
+    expect(feedback.message).toBe('The machine is unlocked.');
+    expect(feedback.diagnostic).toContain('$X');
+    expect(feedback.diagnostic).toContain('IDLE');
+  });
+
+  it('does not call an unconfirmed or not-ready result a success', () => {
+    for (const outcome of ['sent', 'not_ready']) {
+      const feedback = unlockFeedback({
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          outcome,
+          machine_state: outcome === 'sent' ? null : 'hold',
+          message: 'Check the machine display.',
+        },
+      });
+      expect(feedback.tone).toBe('warn');
+      expect(feedback.message).toBe('Check the machine display.');
+    }
+  });
+
+  it('surfaces a locked or otherwise failed response as an error', () => {
+    const feedback = unlockFeedback({
+      status: 409,
+      ok: false,
+      data: {
+        error: { code: 'machine_locked', message: 'The machine is still in Alarm.' },
+      },
+    });
+    expect(feedback.tone).toBe('danger');
+    expect(feedback.message).toBe('The machine is still in Alarm.');
+    expect(feedback.diagnostic).toContain('machine_locked');
+  });
+});
+
 describe('phone remote API calls', () => {
   it('uses only the fixed Phase 2 endpoints and the exact jog body', async () => {
     const calls: { path: string; init: RequestInit }[] = [];
@@ -146,15 +227,19 @@ describe('phone remote API calls', () => {
     const api = createApi('secret-value', fakeFetch);
 
     await api.frame();
+    await api.frame(true);
     await api.start();
     await api.stop();
     await api.jog(jogMove(10, 1, -1));
+    await api.unlock();
 
     expect(calls.map((call) => call.path)).toEqual([
+      '/api/frame',
       '/api/frame',
       '/api/start',
       '/api/stop',
       '/api/jog',
+      '/api/unlock',
     ]);
     for (const call of calls) {
       expect(call.init.method).toBe('POST');
@@ -162,7 +247,10 @@ describe('phone remote API calls', () => {
         'Bearer secret-value',
       );
     }
-    expect(JSON.parse(String(calls[3].init.body))).toEqual({ dx: 10, dy: -10, feed: 2000 });
+    expect(calls[0].init.body).toBeUndefined();
+    // Only the boolean is sent: the power belongs to the desktop session.
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ laser: true });
+    expect(JSON.parse(String(calls[4].init.body))).toEqual({ dx: 10, dy: -10, feed: 2000 });
   });
 });
 

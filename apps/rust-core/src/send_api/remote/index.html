@@ -59,6 +59,27 @@
   <section class="card actions">
     <button id="frame" type="button" class="wide">Frame</button>
     <button id="start" type="button" class="wide start">Start</button>
+    <label id="frame-laser-option" class="frame-laser-option">
+      <input id="frame-laser" type="checkbox">
+      <span>Frame with laser on <b id="frame-laser-power" class="muted"></b></span>
+    </label>
+    <p id="frame-laser-hint" class="frame-laser-hint" hidden>
+      Low power only. Wear laser safety glasses and keep the area clear.
+    </p>
+  </section>
+
+  <section id="recovery" class="card recovery">
+    <div class="card-title">
+      <h2>Machine recovery</h2>
+      <small id="recovery-state" class="muted">Waiting for status</small>
+    </div>
+    <p id="recovery-help" class="muted">Only needed after an Alarm or a Stop that locked the controller.</p>
+    <button id="unlock" type="button" class="wide unlock">Unlock machine</button>
+    <p id="unlock-feedback" class="feedback" role="status" aria-live="polite" hidden></p>
+    <details id="unlock-details" class="diagnostic" hidden>
+      <summary>Technical details</summary>
+      <p id="unlock-diagnostic" class="muted"></p>
+    </details>
   </section>
 
   <footer class="control-bar">
@@ -74,6 +95,18 @@
     <div class="modal-actions">
       <button id="confirm-cancel" type="button">Cancel</button>
       <button id="confirm-start" type="button" class="start">Start job</button>
+    </div>
+  </div>
+</div>
+
+<div id="frame-backdrop" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="frame-title">
+    <h2 id="frame-title">Frame with the laser on?</h2>
+    <p>The laser will trace the job outline at <strong id="frame-confirm-power">the desktop’s power</strong>.</p>
+    <p class="warning">Even at low power the beam can mark some materials and is an eye hazard. Wear laser safety glasses, keep the area clear, and press STOP if anything is wrong.</p>
+    <div class="modal-actions">
+      <button id="frame-cancel" type="button">Cancel</button>
+      <button id="frame-confirm" type="button" class="laser-action">Frame with laser</button>
     </div>
   </div>
 </div>

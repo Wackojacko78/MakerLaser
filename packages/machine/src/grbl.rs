@@ -228,7 +228,17 @@ fn send_line<L: Link>(link: &mut L, line: &str, timeout: Duration) -> Result<()>
     await_ack(link, timeout, None, &mut |_| {})
 }
 
+/// Clears an alarm lock. This is the only thing Unlock ever sends: `$X` does not command
+/// motion, switch the laser on or resume a stopped program.
+fn unlock_on<L: Link>(link: &mut L) -> Result<()> {
+    send_line(link, "$X", COMMAND_TIMEOUT)
+}
+
 fn query_status<L: Link>(link: &mut L, timeout: Duration) -> Result<GrblStatus> {
+    // Drop reports buffered from earlier queries first. Otherwise a query can answer with an
+    // outdated state (Run, or a state the parser did not recognise) after the machine has
+    // already moved on, and every later poll repeats the backlog once per interval.
+    link.discard_pending();
     link.send(b"?")?;
     let deadline = Instant::now() + timeout;
     loop {
@@ -237,7 +247,17 @@ fn query_status<L: Link>(link: &mut L, timeout: Duration) -> Result<GrblStatus> 
         }
         if let Some(line) = link.read_line()? {
             if let Some(status) = parse_status_line(&line) {
+                log::debug!(
+                    "status: {:?} (X{} Y{})",
+                    status.state,
+                    status.position.x,
+                    status.position.y
+                );
                 return Ok(status);
+            } else if line.trim_start().starts_with('<') {
+                // Kept for hardware diagnosis: an unknown state name must be visible rather
+                // than silently becoming MachineState::Unknown.
+                log::debug!("unrecognised status line from the controller: {line}");
             }
         }
     }
@@ -253,24 +273,42 @@ fn require_idle<L: Link>(link: &mut L) -> Result<()> {
 
 fn wait_until_idle<L: Link>(link: &mut L, control: &JobControl) -> Result<()> {
     let deadline = Instant::now() + IDLE_WAIT_TIMEOUT;
+    let started = Instant::now();
+    log::debug!("waiting for Idle after the program");
     loop {
         if control.is_aborted() {
+            log::debug!(
+                "waiting for Idle: aborted after {} ms",
+                started.elapsed().as_millis()
+            );
             return Err(MachineError::Aborted);
         }
         if Instant::now() >= deadline {
             return Err(MachineError::Timeout);
         }
         match query_status(link, Duration::from_secs(3)) {
-            Ok(status) => match status.state {
-                MachineState::Idle => return Ok(()),
-                MachineState::Alarm => {
-                    return Err(MachineError::AlarmActive(
-                        "the machine entered an alarm state while finishing the job".into(),
-                    ))
+            Ok(status) => {
+                log::debug!(
+                    "waiting for Idle: controller reports {:?} after {} ms",
+                    status.state,
+                    started.elapsed().as_millis()
+                );
+                match status.state {
+                    MachineState::Idle => return Ok(()),
+                    MachineState::Alarm => {
+                        return Err(MachineError::AlarmActive(
+                            "the machine entered an alarm state while finishing the job".into(),
+                        ))
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
-            Err(MachineError::Timeout) => {} // transient; keep polling until the deadline
+            }
+            Err(MachineError::Timeout) => {
+                log::debug!(
+                    "waiting for Idle: status query timed out after {} ms",
+                    started.elapsed().as_millis()
+                );
+            }
             Err(e) => return Err(e),
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -343,6 +381,9 @@ fn stream_program<L: Link>(
                     if acked == total || last_progress.elapsed() >= PROGRESS_INTERVAL {
                         on_event(JobEvent::Progress { done: acked, total });
                         last_progress = Instant::now();
+                    }
+                    if acked == total {
+                        log::debug!("program: all {total} lines acknowledged");
                     }
                 }
                 Response::Error(code) => {
@@ -592,7 +633,7 @@ impl Controller for GrblController {
 
     fn unlock(&mut self) -> Result<()> {
         let link = self.link()?;
-        send_line(link, "$X", COMMAND_TIMEOUT)
+        unlock_on(link)
     }
 
     fn set_origin(&mut self) -> Result<()> {
@@ -949,6 +990,87 @@ mod tests {
         assert_eq!(command_timeout("$$"), COMMAND_TIMEOUT);
         assert_eq!(command_timeout("$32=1"), COMMAND_TIMEOUT);
         assert_eq!(command_timeout("g0 x1"), CONSOLE_MOTION_TIMEOUT);
+    }
+
+    #[test]
+    fn unlock_sends_exactly_the_x_command_and_nothing_else() {
+        let mut grbl = FakeGrbl::new();
+        grbl.state = "Alarm";
+        unlock_on(&mut grbl).unwrap();
+        assert_eq!(grbl.written_lines, vec!["$X".to_string()]);
+        assert!(
+            grbl.realtime_bytes.is_empty(),
+            "unlock must not send pause, resume or reset"
+        );
+    }
+
+    /// Answers each `?` with the next scripted report and keeps any preloaded lines until
+    /// they are discarded, like a link with buffered controller output.
+    struct ScriptedStatus {
+        incoming: VecDeque<String>,
+        replies: VecDeque<String>,
+        queries: usize,
+        discarded: usize,
+    }
+
+    impl ScriptedStatus {
+        fn new(buffered: &[&str], replies: &[&str]) -> Self {
+            ScriptedStatus {
+                incoming: buffered.iter().map(|line| line.to_string()).collect(),
+                replies: replies.iter().map(|line| line.to_string()).collect(),
+                queries: 0,
+                discarded: 0,
+            }
+        }
+    }
+
+    impl Link for ScriptedStatus {
+        fn send(&mut self, bytes: &[u8]) -> Result<()> {
+            if bytes == b"?" {
+                self.queries += 1;
+                if let Some(reply) = self.replies.pop_front() {
+                    self.incoming.push_back(reply);
+                }
+            }
+            Ok(())
+        }
+
+        fn read_line(&mut self) -> Result<Option<String>> {
+            Ok(self.incoming.pop_front())
+        }
+
+        fn discard_pending(&mut self) {
+            self.discarded += self.incoming.len();
+            self.incoming.clear();
+        }
+    }
+
+    #[test]
+    fn a_status_query_answers_with_the_fresh_report_not_a_buffered_one() {
+        let mut link = ScriptedStatus::new(
+            &["<Unknown|MPos:0.000,0.000,0.000>"],
+            &["<Idle|MPos:1.000,2.000,0.000>"],
+        );
+
+        let status = query_status(&mut link, Duration::from_secs(1)).unwrap();
+
+        assert_eq!(status.state, MachineState::Idle);
+        assert_eq!(link.discarded, 1, "the buffered report must be dropped");
+    }
+
+    #[test]
+    fn waiting_for_idle_keeps_polling_an_unknown_state_until_idle() {
+        let mut link = ScriptedStatus::new(
+            &[],
+            &[
+                "<Unknown|MPos:0.000,0.000,0.000>",
+                "<Idle|MPos:0.000,0.000,0.000>",
+            ],
+        );
+
+        wait_until_idle(&mut link, &JobControl::new()).unwrap();
+
+        assert_eq!(link.queries, 2, "Unknown is not Idle");
     }
 
     #[test]

@@ -12,7 +12,8 @@ mod send_api;
 mod state;
 
 use commands::{
-    config_cmds, gcode_cmds, geometry_cmds, import_cmds, machine_cmds, material_cmds, project_cmds,
+    config_cmds, discovery_cmds, gcode_cmds, geometry_cmds, import_cmds, machine_cmds,
+    material_cmds, project_cmds,
 };
 use tauri::Manager;
 
@@ -49,6 +50,8 @@ fn main() {
             prepared::prepare_job,
             send_api::pairing::send_pairing,
             machine_cmds::list_serial_ports,
+            discovery_cmds::machine_discover,
+            discovery_cmds::machine_discovery_cancel,
             machine_cmds::machine_connect,
             machine_cmds::machine_disconnect,
             machine_cmds::machine_is_connected,

@@ -6,7 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 #[cfg(test)]
@@ -31,14 +31,34 @@ pub struct GeneratedJob {
 
 /// The access token for the local Send to Laser API and the prepared job it belongs to.
 ///
-/// The token outlives `prepared` so Stop and Status still work after a project change. It is
-/// rotated only when preparation succeeds, and the id prevents an old request that raced a
-/// replacement from controlling the new job.
+/// The token outlives `prepared` so Stop, Status and Unlock still work after a project change.
+/// It is rotated only when preparation succeeds, and the id prevents an old request that raced
+/// a replacement from controlling the new job.
+///
+/// `frame_laser_percent` is the desktop's remembered framing power at pairing time. The phone
+/// may ask for laser-on framing but never chooses the power: the backend applies this value
+/// through the same [`crate::placement::frame_laser_s`] limit as the desktop.
 #[derive(Debug, Clone)]
 pub struct SendSession {
     pub token: String,
     pub prepared_id: Uuid,
+    pub frame_laser_percent: f64,
 }
+
+struct ActiveDiscovery {
+    id: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The cancellation handle for one network scan. The command keeps its id so a late cancel
+/// cannot affect a later scan.
+#[derive(Debug)]
+pub struct DiscoveryScan {
+    pub id: u64,
+    pub cancel: Arc<AtomicBool>,
+}
+
+static NEXT_DISCOVERY_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct AppState {
     pub project: Mutex<ProjectFile>,
@@ -51,6 +71,8 @@ pub struct AppState {
     pub prepared: Mutex<Option<PreparedJob>>,
     pub send_session: Mutex<Option<SendSession>>,
     pub project_path: Mutex<Option<PathBuf>>,
+    /// The one explicitly started network scan, if any. Never a recurring background scan.
+    discovery: Mutex<Option<ActiveDiscovery>>,
     /// Machine position (`MPos`) of the User origin for Start From. Only valid until the
     /// controller is reset or reconnected, so it is never saved with the project.
     pub user_origin: Arc<Mutex<Option<(f64, f64)>>>,
@@ -70,6 +92,7 @@ impl Default for AppState {
             prepared: Mutex::new(None),
             send_session: Mutex::new(None),
             project_path: Mutex::new(None),
+            discovery: Mutex::new(None),
             user_origin: Arc::new(Mutex::new(None)),
         }
     }
@@ -112,6 +135,54 @@ impl AppState {
             }
             Err(TryLockError::Poisoned(_)) => Err(POISONED.to_string()),
         }
+    }
+
+    /// Starts the single explicit discovery scan. A scan is never started automatically.
+    pub fn begin_discovery(&self) -> Result<DiscoveryScan, String> {
+        let mut active = lock(&self.discovery)?;
+        if active.is_some() {
+            return Err(
+                "A network search is already running. Wait for it to finish or cancel it."
+                    .to_string(),
+            );
+        }
+        let id = NEXT_DISCOVERY_ID.fetch_add(1, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *active = Some(ActiveDiscovery {
+            id,
+            cancel: cancel.clone(),
+        });
+        Ok(DiscoveryScan { id, cancel })
+    }
+
+    /// Asks the current scan to stop scheduling new probes. In-flight short probes finish.
+    pub fn cancel_discovery(&self) {
+        if let Ok(active) = self.discovery.lock() {
+            if let Some(current) = active.as_ref() {
+                current.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Clears the scan record, but only if it still belongs to `id`.
+    pub fn finish_discovery(&self, id: u64) {
+        if let Ok(mut active) = self.discovery.lock() {
+            if active.as_ref().map(|current| current.id) == Some(id) {
+                *active = None;
+            }
+        }
+    }
+
+    /// True while a scan record exists, including the short time in-flight probes need to stop
+    /// after the user cancels. Connecting is refused during that window.
+    ///
+    /// A poisoned lock is treated as active: the scan record can no longer be inspected or
+    /// cleared, so failing open here would let a connection race probes we cannot observe.
+    pub fn discovery_active(&self) -> bool {
+        self.discovery
+            .lock()
+            .map(|active| active.is_some())
+            .unwrap_or(true)
     }
 }
 
@@ -200,5 +271,42 @@ mod tests {
         let _held = state.controller.lock().unwrap();
         let err = state.controller().err().expect("must not block");
         assert!(err.contains("busy"));
+    }
+
+    #[test]
+    fn only_one_discovery_scan_can_run_and_cancelling_keeps_it_active_until_it_stops() {
+        let state = AppState::default();
+        let first = state.begin_discovery().unwrap();
+        assert!(state.discovery_active());
+        assert!(state.begin_discovery().is_err());
+
+        state.cancel_discovery();
+        assert!(first.cancel.load(Ordering::SeqCst));
+        // In-flight probes are still finishing, so connecting must stay blocked.
+        assert!(state.discovery_active());
+        assert!(state.begin_discovery().is_err());
+
+        state.finish_discovery(first.id);
+        assert!(!state.discovery_active());
+        let second = state.begin_discovery().unwrap();
+        assert_ne!(first.id, second.id);
+        state.finish_discovery(first.id); // a late finish from the old scan must not clear the new one
+        assert!(state.discovery_active());
+        state.finish_discovery(second.id);
+        assert!(!state.discovery_active());
+    }
+
+    #[test]
+    fn a_poisoned_discovery_record_fails_closed() {
+        let state = AppState::default();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = state.discovery.lock().unwrap();
+            panic!("poison the discovery record");
+        }));
+        assert!(poisoned.is_err());
+        assert!(
+            state.discovery_active(),
+            "an unreadable scan record must keep connecting blocked"
+        );
     }
 }

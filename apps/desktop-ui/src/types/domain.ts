@@ -340,6 +340,38 @@ export interface SendPairing {
   addresses: LanAddress[];
 }
 
+/** One confirmed way to reach a controller found on the local network. */
+export interface DiscoveryTransport {
+  protocol: "websocket" | "telnet";
+  port: number;
+}
+
+/** A controller that positively answered a harmless GRBL status query during discovery. */
+export interface DiscoveredLaser {
+  host: string;
+  /** The confirmed protocol family, e.g. "FluidNC / GRBL"; never a guessed model name. */
+  display_name: string;
+  protocol: "websocket" | "telnet";
+  port: number;
+  state: MachineState | null;
+  /** Every confirmed transport for this host, primary first. */
+  transports: DiscoveryTransport[];
+}
+
+/** The final result of one explicitly started discovery scan. */
+export interface DiscoveryReport {
+  lasers: DiscoveredLaser[];
+  scanned: number;
+  total: number;
+  cancelled: boolean;
+}
+
+/** Live progress emitted by the Rust scan. */
+export interface DiscoveryProgress {
+  done: number;
+  total: number;
+}
+
 export type MachineState =
   | "idle"
   | "run"

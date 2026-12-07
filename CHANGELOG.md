@@ -18,6 +18,17 @@
 - Private LAN address selection is conservative: normal 10/8, 172.16/12 and 192.168/16 addresses
   are preferred, APIPA is only a fallback, and identifiable virtual/VPN/container adapters,
   loopback and public addresses are ignored. Multiple candidates require a user choice.
+- Phone remote: **Unlock machine** in a Machine recovery card, for the Alarm lock that a STOP can
+  leave behind. It calls the authenticated `POST /api/unlock` route, which sends `$X` through the
+  desktop's existing controller connection and reads the state back. The page reports
+  `unlocked`, `not_ready` (for example Hold) or `sent` (unconfirmed), never claims readiness from
+  the HTTP response alone, and keeps Jog, Frame and Start disabled while the machine reports
+  Alarm. Unlock never restarts the stopped job or switches the laser on.
+- Phone remote: **Frame with laser on**, using the desktop's own framing power (0.1 to 5 %, paired
+  into the Send session). The phone sends only `{"laser":true}`; the backend applies the existing
+  `frame_laser_s` limit and `laser_frame_program`, so the phone can never choose a power or send
+  arbitrary G-code. The option is off on every load, is never persisted, shows the paired power,
+  and asks for confirmation before firing. Normal Frame stays laser-off.
 
 **Drawing and text**
 - Rectangle, ellipse, polygon, star and text tools: drag or click on the canvas, type exact sizes
@@ -110,6 +121,7 @@
   command table, version numbers); `scripts/font-licenses.mjs` lists the licence of each built-in font.
 
 ### Changed
+- Built-in starting points for 3 mm MDF: the `3mm MDF - Cut` starter preset and newly created Cut layers are 200 mm/min at 100 % power with 2 passes (tested on a TwoTrees TTS-55 Pro diode laser). Score, Fill and Image defaults are unchanged, and saved layers keep their own stored values.
 - Front-end toolchain upgraded to Vite 7 and Vitest 4.
 - CI: actions updated to Node 24 versions, runners pinned to ubuntu-24.04, CI runs on pushes to every
   branch, and the Rust format check is enforced.
@@ -119,6 +131,8 @@
 - Choosing the generic serif or monospace font drew sans-serif.
 - Shape tools: pressing Outward again on a Border only frame treated the frame's hole as a shape to move, so it also made a band inside the original shape (and more with every click). Each click now makes the next band measured from the shape the frame came from.
 - Shape tools: offsetting a shape with Sharp corners, one way and then back the other (an ellipse Inward once and then Outward a few times, say), could throw out a spike hundreds of millimetres long. Clipper2 leaves edges 0.01 mm long in its results, and the next pointed offset mishandled them; each shape is now tidied before it is offset. Round corners were never affected.
+- Normal laser-off Frame now runs as a streamed frame program and waits for the controller to report Idle, like laser-on Frame and jobs do. The old direct frame command returned once the moves were queued, so FluidNC could still be in Run when MakerLaser treated the frame as finished. Every frame program now ends with M5, and a laser-off frame contains no M3/M4.
+- A status query now drops buffered controller reports before asking for a new one. An old Run or unknown state can no longer be replayed once per poll after the machine has finished. Frame and status lifecycle debug logging was added for the remaining FluidNC hardware diagnosis.
 
 ## 0.1.0
 

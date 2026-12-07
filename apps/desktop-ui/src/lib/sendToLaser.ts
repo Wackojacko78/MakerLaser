@@ -4,6 +4,7 @@
 // G-code or duplicates the Rust safety and fingerprint checks.
 
 import { api } from '@/lib/tauri';
+import { frameLaser } from '@/state/frameLaserStore';
 import { useJobStore } from '@/state/jobStore';
 import { useProjectStore } from '@/state/projectStore';
 import type { LanAddress, PreparedJobManifest, SendPairing } from '@/types/domain';
@@ -83,7 +84,8 @@ export async function prepareSendToLaser(): Promise<SendToLaserResult> {
   }
 
   await project.sync();
-  const manifest = await api.prepareJob();
+  // The phone shows this power and Rust re-checks it, but the phone never sends a power value.
+  const manifest = await api.prepareJob(frameLaser.get().percent);
   const pairing = await api.sendPairing();
   return { manifest, pairing };
 }

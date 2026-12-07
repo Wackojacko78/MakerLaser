@@ -17,6 +17,30 @@ Machine window, **Connection**: choose WebSocket (FluidNC) or Telnet, type the a
 the port. Choosing a preset or importing a machine file that has no connection sets the machine back
 to USB serial.
 
+## Finding a laser on the network
+
+**Find lasers on network** (Machine window, and the console while a network kind is selected) searches
+only this computer's private IPv4 networks. It is read-only and never changes the saved connection until
+you press **Use this laser** on a result.
+
+- Only RFC1918 private addresses on real adapters are searched. VPN, container and virtual adapters are
+  ignored. APIPA (`169.254.x.x`) is used only when there is no normal private address.
+- Only the two services MakerLaser already uses are opened: port **80** (FluidNC WebUI/WebSocket) and
+  port **23** (Telnet). It is not a general port scan.
+- A network is capped at 256 addresses. A wider prefix (for example a `/16` home network) is reduced to
+  the `/24` that contains this computer; a narrower prefix (`/25`–`/30`) is honoured.
+- An open port is not enough. The endpoint must answer GRBL's harmless status query `?` with a valid
+  status report. That is the only thing discovery sends; it never sends homing, unlock, jog or G-code,
+  and it closes the probe connection before moving on.
+- Probes run about 24 at a time with a 250 ms connect timeout and under a second to identify. A normal
+  `/24` finishes in roughly 10 seconds.
+- **Cancel** stops scheduling new probes; the few already running finish within a second. A failed or
+  empty search leaves the existing address untouched, and manual entry always stays available.
+- Searching is refused while connected or reconnecting, and connecting is refused while a search is
+  running, so a probe cannot compete with an active FluidNC client.
+- Selecting a result writes the normal `{ kind, host, port }` connection. WebSocket on port 80 is used
+  when a host answered on both transports; a confirmed Telnet alternative is shown but not selected.
+
 ## Connecting
 
 In the console, untick **Simulator** and press **Connect**. For a network machine the console shows
@@ -25,8 +49,10 @@ network.
 
 - Use the IP address if the name (for example `fluidnc.local`) is not found. Names ending in `.local`
   need the computer to support mDNS; Windows 10 and later normally do.
-- FluidNC takes several network clients at once, so its own web page (WebUI) can stay open, but only
-  one program should send a job at a time.
+- FluidNC normally accepts several network clients, so its own web page (WebUI) can stay open, but
+  the limit varies by version and configuration and only one program should send a job at a time.
+  MakerLaser does not rely on a second connection being safe: discovery is refused while connected,
+  and connecting is refused while a search is running.
 - A FluidNC board does not reset when MakerLaser connects (a USB board usually does), so a position or
   origin set earlier is kept.
 
@@ -68,7 +94,7 @@ must stay in step.
 
 The network link is `packages/machine/src/net.rs`, written with the standard library only (no extra crates): a
 small WebSocket client (handshake, masked text frames out, text, binary, ping and close frames in; FluidNC's web
-interface messages such as `CURRENT_ID:` are dropped) and a plain TCP link for Telnet. `GrblController::connect_network`
+interface messages such as `CURRENT_ID:` are dropped line by line without discarding bundled GRBL replies) and a plain TCP link for Telnet. `GrblController::connect_network`
 uses it, and everything above the link (character-counting streaming, STOP through the real-time handle) is the
 same code as for USB. `machine_connect` in `apps/rust-core` picks the link from the machine's connection setting;
 the simulator ignores it.
