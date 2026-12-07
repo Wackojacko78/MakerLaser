@@ -32,6 +32,7 @@ images/<asset-id>.<png|jpg|jpeg|bmp>   one entry per image asset
                  "transform": { "a","b","c","d","e","f" },
                  "kind": { "type": "vector", "paths": [ { "closed", "points": [{"x","y"}] } ],
                            "source": { ... },         // only for text and shapes made in MakerLaser
+                           "path_paint": [ ... ],     // only for imported SVG artwork that had colour (see Colours below)
                            "nodes": [ ... ] }         // only after the outlines have been edited as nodes (see Nodes below)
                        | { "type": "image", "asset_id", "format", "width_px", "height_px", "dpi" } } ],
   "materials": { "presets": [ ... ] },
@@ -70,6 +71,10 @@ existed have no `source`.
 | `ramp_mm` | Score: length of the power ramp at each end of a line (docs/fill-and-ramp.md) | 0 |
 | `tab_width_mm` | Cut: width of the tabs left uncut in each outline (docs/user-guide.md) | 0 |
 | `tab_spacing_mm` | Cut: about how far apart the tabs are, in mm of outline | 50 |
+
+### Colours
+
+A vector object imported from an SVG may carry `path_paint` next to its `paths`: one entry per path, in the same order, with the effective `stroke` and/or `fill` colour the SVG gave it, normalised to `#RRGGBB` (docs/import.md). It is import metadata and grouping information only: the planner, preview and G-code never read it, and the object's `layer_id` decides the operation. An entry with neither colour is `{}`. The field is absent when the artwork had no colour information, so older projects and plain outlines are unchanged, and `schema_version` stays 1. When paths are split between operations the entries move with their paths.
 
 ### Nodes
 

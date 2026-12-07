@@ -28,6 +28,14 @@ export interface Path2D {
   closed: boolean;
 }
 
+/** The effective SVG paint of one imported path, normalised to `#RRGGBB`. */
+export interface PathPaint {
+  /** Visible stroke colour, if any. */
+  stroke?: string;
+  /** Visible fill colour, if any. */
+  fill?: string;
+}
+
 export type LayerKind = "cut" | "score" | "fill" | "image";
 export type DitherAlgorithm =
   "none" | "floyd_steinberg" | "jarvis" | "stucki" | "atkinson";
@@ -152,6 +160,8 @@ export interface VectorObjectData {
   paths: Path2D[];
   /** Set for text and shapes made in MakerLaser: what they were made from. Absent for imported artwork and for older files. */
   source?: ObjectSource;
+  /** Import metadata: the effective SVG colour of each path, in the same order as `paths`. Absent when the artwork carried no colour. */
+  path_paint?: PathPaint[];
   /** The editable nodes of `paths` (same outlines, same order). Absent until the outlines are first edited as nodes. */
   nodes?: NodePath[];
 }
@@ -283,7 +293,8 @@ export interface ProjectFile {
 // ---- command responses ------------------------------------------------------------
 
 export interface ImportedArtwork {
-  object: WorkspaceObject;
+  /** One object per SVG colour group (one object for DXF and pictures). */
+  objects: WorkspaceObject[];
   warnings: string[];
 }
 

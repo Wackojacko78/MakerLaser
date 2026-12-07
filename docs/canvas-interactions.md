@@ -9,6 +9,7 @@
 | Left-drag on empty canvas | Rubber-band (box) select; objects the box touches are selected |
 | Shift or Ctrl + box | Add to the current selection |
 | Click an object | Select it (Shift or Ctrl toggles) |
+| Alt + click a path | Pick that one path and enter path mode (Shift or Ctrl also held: add it to the pick, or take it out) |
 | Double-click a shape or text | Open its editor (docs/shapes-and-text.md) |
 | Double-click other artwork (imported, traced, the result of a shape tool) | Edit its nodes (see Nodes below) |
 | Drag a selected object, or the box around several | Move. Every selected object's final position is committed in one undo step |
@@ -72,6 +73,33 @@ Select one outline (imported artwork, a trace, the result of a shape tool) and p
 
 While node editing is on, the artwork cannot be moved, resized or picked. Picking another object, a drawing tool or Measure stops it. **Ctrl+Z** and **Ctrl+Y** work as usual. A picked node shows its handles, which bend the lines next to it into curves. The outline the laser follows is always the curves flattened to 0.02 mm, so a curve is cut as a smooth line. Combine, Offset, Fillet and Trace still give straight-sided results without nodes.
 
+## Picking paths
+
+A vector object can hold many paths (an imported SVG colour group, for example). Path selection
+is its own mode:
+
+- **Enter it** with **Paths** in the tool strip, **Select paths** in Properties, or by
+  **Alt + clicking** a path directly (the shortcut).
+- **In path mode, click a path on the picture** to pick it - no modifier needed. Shift or Ctrl
+  adds it to the pick or takes it out, as everywhere else. The line under the canvas says what
+  to do while the mode is on. Locked objects cannot be picked.
+- Picked paths are drawn in cyan. In Properties a picked path shows its SVG colour and these
+  actions:
+  - **Move to Cut / Score / Engrave** puts the picked paths on that operation's layer. Engrave is
+    the Fill layer (vector fill). The geometry is moved unchanged, never rebuilt: when only some
+    paths of an object move it is split, the moved paths become an object on the target layer, and
+    the rest stays behind. When every path moves, the object itself changes layer. Layers are never
+    deleted automatically, so an empty layer stays until you remove it. **One Ctrl+Z** undoes the
+    whole move, however many paths or targets it had, and Ctrl+Y redoes it.
+  - **Select connected** adds every path whose ends touch the picked one, directly or through
+    other paths. Only geometric distance counts (0.05 mm), never colour: two red lines far apart
+    are not connected. A closed outline connects at any of its vertices.
+- **Leave it** with **Esc**, **V**, the **Done** button, or by selecting a whole object in the
+  Objects list. Normal object selection works exactly as before.
+
+The **Assign** button on a layer moves the picked paths too, so a colour group can be sent to an
+existing Cut, Score or Fill layer from the Layers panel.
+
 ## Keyboard
 
 | Input | Action |
@@ -82,7 +110,7 @@ While node editing is on, the artwork cannot be moved, resized or picked. Pickin
 | Ctrl+D / Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Duplicate / undo / redo |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N / Ctrl+I | Save / save as / open / new / import |
 | Ctrl+Enter | Generate & Preview |
-| Esc | Clear the selection (or leave a drawing tool, or close an editor) |
+| Esc | Clear the selection (or leave path selection, a drawing tool or an editor) |
 
 Shortcuts are ignored while a text or number field has focus. The tool keys are also ignored
 while a dialog is open and when Ctrl, Alt or Shift is held, so Ctrl+S still saves.

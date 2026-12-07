@@ -300,6 +300,33 @@ mod tests {
     }
 
     #[test]
+    fn moving_an_object_to_another_layer_moves_it_to_that_operation() {
+        let mut p = project();
+        vector_on(&mut p, LayerKind::Score);
+        let id = p.objects[0].id;
+        let plan = plan_operations(&p);
+        assert_eq!(plan.operations.len(), 1);
+        assert!(matches!(&plan.operations[0],
+            LaserOperation::Score { object_ids, .. } if object_ids == &vec![id]));
+
+        // The UI's reassignment changes nothing but the layer.
+        p.objects[0].layer_id = Some(layer_of(&p, LayerKind::Cut));
+        let plan = plan_operations(&p);
+        assert_eq!(plan.operations.len(), 1);
+        match &plan.operations[0] {
+            LaserOperation::Cut { object_ids, .. } => assert_eq!(object_ids, &vec![id]),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            !plan
+                .operations
+                .iter()
+                .any(|op| matches!(op, LaserOperation::Score { .. })),
+            "the old operation is gone"
+        );
+    }
+
+    #[test]
     fn layer_parameters_flow_into_the_operation() {
         let mut p = project();
         vector_on(&mut p, LayerKind::Cut);

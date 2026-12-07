@@ -276,6 +276,156 @@ describe('selection', () => {
   });
 });
 
+describe('path selection and reassignment', () => {
+  function twoPathObject(id: string): WorkspaceObject {
+    const o = vector(id);
+    if (o.kind.type === 'vector') {
+      o.kind.paths.push({ closed: false, points: [{ x: 5, y: 5 }, { x: 9, y: 5 }] });
+      o.kind.path_paint = [{ stroke: '#FF0000' }, { fill: '#00FF00' }];
+    }
+    return o;
+  }
+
+  it('picks one path, additively toggles it, and keeps the object selection in step', () => {
+    store().addObject(twoPathObject('a'));
+    store().selectPath({ objectId: 'a', pathIndex: 0 });
+    expect(store().pathSelection).toEqual([{ objectId: 'a', pathIndex: 0 }]);
+    expect(store().selected).toEqual(['a']);
+    store().selectPath({ objectId: 'a', pathIndex: 1 }, true);
+    expect(store().pathSelection).toHaveLength(2);
+    store().selectPath({ objectId: 'a', pathIndex: 0 }, true);
+    expect(store().pathSelection).toEqual([{ objectId: 'a', pathIndex: 1 }]);
+    store().selectPath({ objectId: 'a', pathIndex: 0 });
+    expect(store().pathSelection).toEqual([{ objectId: 'a', pathIndex: 0 }]);
+  });
+
+  it('selecting the whole object again clears the path pick', () => {
+    store().addObject(twoPathObject('a'));
+    store().selectPath({ objectId: 'a', pathIndex: 0 });
+    store().select('a');
+    expect(store().pathSelection).toEqual([]);
+  });
+
+  it('reassignment is ONE undo step, and undo/redo restore it', () => {
+    store().addObject(twoPathObject('a'));
+    store().selectPath({ objectId: 'a', pathIndex: 1 });
+    const steps = store().past.length;
+    store().reassignSelectedPaths('engrave');
+    expect(store().past.length).toBe(steps + 1);
+    let objects = store().project!.objects;
+    expect(objects).toHaveLength(2);
+    expect(objects.find((o) => o.id === 'a')?.layer_id).toBe('layer-score');
+    const moved = objects.find((o) => o.id !== 'a');
+    expect(moved?.layer_id).toBe('layer-fill');
+    expect(moved?.kind.type === 'vector' && moved.kind.path_paint).toEqual([{ fill: '#00FF00' }]);
+    // The pick follows the moved path into its new object.
+    expect(store().pathSelection).toEqual([{ objectId: moved!.id, pathIndex: 0 }]);
+
+    store().undo();
+    objects = store().project!.objects;
+    expect(objects).toHaveLength(1);
+    expect(objects[0].layer_id).toBe('layer-score');
+    expect(store().pathSelection).toEqual([]);
+
+    store().redo();
+    objects = store().project!.objects;
+    expect(objects).toHaveLength(2);
+    expect(objects.filter((o) => o.layer_id === 'layer-fill')).toHaveLength(1);
+  });
+
+  it('addObjects adds an imported group as one undo step and selects all of it', () => {
+    const steps = store().past.length;
+    store().addObjects([vector('a'), vector('b')]);
+    expect(store().past.length).toBe(steps + 1);
+    expect(store().selected).toEqual(['a', 'b']);
+    store().undo();
+    expect(store().project!.objects).toHaveLength(0);
+  });
+
+  function coloured(id: string, colour: string, x = 0, y = 0): WorkspaceObject {
+    const o = vector(id, x, y);
+    if (o.kind.type === 'vector') o.kind.path_paint = [{ stroke: colour }];
+    return o;
+  }
+
+  const layerOf = (id: string) => store().project!.objects.find((o) => o.id === id)?.layer_id;
+
+  it('assigns canonical SVG colours to their operations on import', () => {
+    store().addObjects([
+      coloured('cut', '#FF4D4D'),
+      coloured('score', '#4D8DFF'),
+      coloured('engrave', '#3DDC84'),
+      coloured('other', '#FFFF00'),
+    ]);
+    expect(layerOf('cut')).toBe('layer-cut');
+    expect(layerOf('score')).toBe('layer-score');
+    expect(layerOf('engrave')).toBe('layer-fill');
+    // No trustworthy mapping: the non-destructive Score default, never a guess.
+    expect(layerOf('other')).toBe('layer-score');
+  });
+
+  it('a manual reassignment after an automatic import is one undo step', () => {
+    store().addObject(coloured('red', '#FF4D4D'));
+    expect(layerOf('red')).toBe('layer-cut');
+    store().selectPath({ objectId: 'red', pathIndex: 0 });
+    const steps = store().past.length;
+    store().reassignSelectedPaths('score');
+    expect(store().past.length).toBe(steps + 1);
+    expect(layerOf('red')).toBe('layer-score');
+    store().undo();
+    expect(layerOf('red')).toBe('layer-cut');
+  });
+
+  it('picks a path by canvas point in path mode, and Done returns to objects', () => {
+    store().addObject(vector('a'));
+    store().select('a');
+    store().enterPathMode();
+    expect(store().pathMode).toBe(true);
+    expect(store().pickPathAt({ x: 0.1, y: 5 }, 1)).toEqual({ objectId: 'a', pathIndex: 0 });
+    expect(store().selected).toEqual(['a']);
+    store().pickPathAt({ x: 0.1, y: 5 }, 1, true); // Shift/Ctrl toggles it out
+    expect(store().pathSelection).toEqual([]);
+    expect(store().pathMode).toBe(true);
+    store().pickPathAt({ x: 0.1, y: 5 }, 1);
+    store().clearPathSelection();
+    expect(store().pathMode).toBe(false);
+    expect(store().pathSelection).toEqual([]);
+    expect(store().selected).toEqual(['a']);
+  });
+
+  it('normal object selection leaves path mode', () => {
+    store().addObject(vector('a'));
+    store().enterPathMode();
+    store().pickPathAt({ x: 0.1, y: 5 }, 1);
+    store().select('a');
+    expect(store().pathMode).toBe(false);
+    expect(store().pathSelection).toEqual([]);
+  });
+
+  it('never picks a locked object, and hits transformed objects where they are drawn', () => {
+    store().addObject(vector('locked'));
+    store().addObject(vector('moved', 100, 50));
+    store().mutate((p) => {
+      const o = p.objects.find((x) => x.id === 'locked');
+      if (o) o.locked = true;
+    });
+    store().enterPathMode();
+    expect(store().pickPathAt({ x: 0.1, y: 5 }, 1)).toBeNull();
+    expect(store().pickPathAt({ x: 100.1, y: 55 }, 1)).toEqual({ objectId: 'moved', pathIndex: 0 });
+    expect(store().pathSelection).toEqual([{ objectId: 'moved', pathIndex: 0 }]);
+  });
+
+  it('colour metadata and layer membership survive save and reopen', () => {
+    store().addObject(twoPathObject('a'));
+    const saved = JSON.parse(JSON.stringify(store().project));
+    store().loadProject(saved, 'test.mlp');
+    expect(store().project).toEqual(saved);
+    const o = store().project!.objects[0];
+    expect(o.kind.type === 'vector' && o.kind.path_paint).toEqual([{ stroke: '#FF0000' }, { fill: '#00FF00' }]);
+    expect(o.layer_id).toBe('layer-score');
+  });
+});
+
 describe('job events', () => {
   it('tracks progress, pause and completion', () => {
     const job = () => useJobStore.getState();

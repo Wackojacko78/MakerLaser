@@ -141,6 +141,38 @@ fn default_inner_ratio() -> f64 {
     0.5
 }
 
+/// The effective SVG paint of one imported path, normalised to `#RRGGBB`.
+///
+/// SVG draws a stroke and a fill separately, but MakerLaser imports the outline once, so both
+/// are kept here as import metadata: the user can see what the artwork asked for and move the
+/// geometry between operations. The colour a path is grouped by is its stroke when it has a
+/// visible one (the outline is the stroke), otherwise its fill.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathPaint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+}
+
+impl PathPaint {
+    pub fn is_empty(&self) -> bool {
+        self.stroke.is_none() && self.fill.is_none()
+    }
+
+    /// The colour this path belongs to: its visible stroke, or else its visible fill.
+    pub fn group_color(&self) -> Option<&str> {
+        self.stroke.as_deref().or(self.fill.as_deref())
+    }
+
+    /// Every distinct colour in the paint, stroke first.
+    pub fn colors(&self) -> impl Iterator<Item = &str> {
+        [self.stroke.as_deref(), self.fill.as_deref()]
+            .into_iter()
+            .flatten()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VectorData {
     pub paths: Vec<Path2D>,
@@ -148,6 +180,11 @@ pub struct VectorData {
     /// imported artwork is saved exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ObjectSource>,
+    /// Import metadata: the effective SVG colour of each path, in the same order as `paths`.
+    /// Left out when the artwork carried no colour information, so older files and plain
+    /// outlines are saved exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_paint: Option<Vec<PathPaint>>,
     /// The editable form of `paths`: one list of nodes for each path, in the same order. Set once the outlines have
     /// been edited as nodes, and then `paths` is always their flattened form. Nothing in CAM reads it. Left out of
     /// the file when there is none, so every older project is saved and loaded exactly as before.
@@ -191,6 +228,7 @@ impl WorkspaceObject {
             kind: ObjectKind::Vector(VectorData {
                 paths,
                 source: None,
+                path_paint: None,
                 nodes: None,
             }),
             transform: Transform2D::IDENTITY,
@@ -466,6 +504,53 @@ mod tests {
         assert!(json.contains(r#""nodes":["#), "{json}");
         assert!(json.contains(r#""source":{"type":"shape""#), "{json}");
         assert_eq!(serde_json::from_str::<WorkspaceObject>(&json).unwrap(), obj);
+    }
+
+    #[test]
+    fn path_paint_is_absent_from_plain_outlines_and_old_files() {
+        let obj = WorkspaceObject::new_vector("sq", vec![], 0);
+        let json = serde_json::to_string(&obj).unwrap();
+        assert!(!json.contains("path_paint"), "{json}");
+        let kind: ObjectKind =
+            serde_json::from_str(r#"{"type":"vector","paths":[{"closed":false,"points":[]}]}"#)
+                .unwrap();
+        match kind {
+            ObjectKind::Vector(v) => assert!(v.path_paint.is_none()),
+            other => panic!("not a vector: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn path_paint_survives_a_round_trip_under_the_names_the_frontend_expects() {
+        let mut obj = WorkspaceObject::new_vector("logo", vec![], 0);
+        if let ObjectKind::Vector(v) = &mut obj.kind {
+            v.path_paint = Some(vec![
+                PathPaint {
+                    stroke: Some("#FF0000".into()),
+                    fill: None,
+                },
+                PathPaint {
+                    stroke: None,
+                    fill: Some("#00FF00".into()),
+                },
+                PathPaint::default(),
+            ]);
+        }
+        let json = serde_json::to_string(&obj).unwrap();
+        assert!(
+            json.contains(r##""path_paint":[{"stroke":"#FF0000"},{"fill":"#00FF00"},{}]"##),
+            "{json}"
+        );
+        let back: WorkspaceObject = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, obj);
+        if let ObjectKind::Vector(v) = &back.kind {
+            let paint = v.path_paint.as_ref().unwrap();
+            assert_eq!(paint[0].group_color(), Some("#FF0000"));
+            assert_eq!(paint[1].group_color(), Some("#00FF00"));
+            assert!(paint[2].is_empty());
+            assert_eq!(paint[0].colors().collect::<Vec<_>>(), vec!["#FF0000"]);
+            assert!(paint[0].fill.is_none(), "a stroke-only path has no fill");
+        }
     }
 
     #[test]

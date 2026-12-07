@@ -126,6 +126,48 @@ workflowTest('agent-status resolves the repository root from another directory',
   assert.ok(result.output.includes(`Repository : ${repository}`), result.output);
 });
 
+workflowTest('agent-status tells a missing task from one with no title or no status', (t) => {
+  const root = makeRepository(t);
+  const taskLine = () => {
+    const result = runPowerShell(root, 'agent-status.ps1');
+    assert.equal(result.code, 0, result.output);
+    return result.output.split(/\r?\n/).find((line) => line.trimStart().startsWith('Task ')) ?? '';
+  };
+
+  // 1. The file is missing.
+  assert.match(taskLine(), /Task\s+: \(no agent\/TASK\.md\)/);
+
+  // 2. The file exists but only has metadata: no title.
+  write(root, 'agent/TASK.md', 'Status: IN PROGRESS\n');
+  assert.match(taskLine(), /Task\s+: agent\/TASK\.md exists but has no title/);
+  assert.doesNotMatch(taskLine(), /no agent\/TASK\.md/);
+
+  // 3. A title, but no status.
+  write(root, 'agent/TASK.md', 'SVG colour import and path operation assignment\n');
+  assert.match(taskLine(), /Task\s+: SVG colour import and path operation assignment \[status unknown\]/);
+
+  // 4. The structure the current task file really has: a plain title line, then plain fields
+  //    (no "#" heading and no "**Status:**" bold).
+  write(
+    root,
+    'agent/TASK.md',
+    [
+      'SVG colour import and path operation assignment',
+      'Status: COMPLETE',
+      'Created: 2026-12-07 22:13',
+      'Branch: svg-colour-import',
+      'Base commit: 1b38127',
+      'Owner: user / OpenCode',
+      '',
+      '## Objective',
+      '',
+      'Improve the SVG workflow.',
+      '',
+    ].join('\n'),
+  );
+  assert.match(taskLine(), /Task\s+: SVG colour import and path operation assignment \[COMPLETE\]/);
+});
+
 workflowTest('agent-verify preserves a failing exit code and reports overall FAIL', (t) => {
   const root = makeRepository(t, {
     'package.json': JSON.stringify({ scripts: { 'ui:typecheck': 'node fail.mjs' } }, null, 2) + '\n',

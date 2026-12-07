@@ -2915,4 +2915,75 @@ mod tests {
         // BottomLeft origin on a 300 mm bed is workspace (0, 300).
         assert_eq!(r.toolpath.segments[0].from, Point2::new(0.0, 300.0));
     }
+
+    // ---- operation reassignment ------------------------------------------------------------
+
+    #[test]
+    fn a_path_reassigned_between_operations_is_owned_by_only_the_new_one() {
+        fn moves_of(r: &ToolpathResult, kind: MoveKind) -> Vec<(Point2, Point2)> {
+            r.toolpath
+                .segments
+                .iter()
+                .filter(|s| s.kind == kind)
+                .map(|s| (s.from, s.to))
+                .collect()
+        }
+        fn drawn_len(moves: &[(Point2, Point2)]) -> f64 {
+            moves.iter().map(|(a, b)| a.distance_to(b)).sum()
+        }
+        for (from, to, old, new) in [
+            (
+                LayerKind::Cut,
+                LayerKind::Score,
+                MoveKind::Cut,
+                MoveKind::Score,
+            ),
+            // Vector engraving is the Fill operation (MoveKind::Fill); MoveKind::Engrave is raster.
+            (
+                LayerKind::Score,
+                LayerKind::Fill,
+                MoveKind::Score,
+                MoveKind::Fill,
+            ),
+            (
+                LayerKind::Fill,
+                LayerKind::Cut,
+                MoveKind::Fill,
+                MoveKind::Cut,
+            ),
+        ] {
+            let mut p = project_with(from, vec![square(10.0, 10.0, 20.0)]);
+            for l in &mut p.layers {
+                l.passes = 1;
+            }
+            let before = generate(&p);
+            let old_moves = moves_of(&before, old);
+            assert!(!old_moves.is_empty(), "{from:?} drew nothing");
+            assert!(
+                moves_of(&before, new).is_empty(),
+                "{from:?} already emitted {new:?}"
+            );
+
+            // Exactly what a reassignment does: the same object joins the other layer.
+            let target = p.layers.iter().find(|l| l.kind == to).unwrap().id;
+            p.objects[0].layer_id = Some(target);
+            let after = generate(&p);
+
+            assert!(
+                moves_of(&after, old).is_empty(),
+                "{from:?} still emitted {old:?} after moving to {to:?}"
+            );
+            let new_moves = moves_of(&after, new);
+            assert!(!new_moves.is_empty(), "{to:?} emitted nothing");
+            if old != MoveKind::Fill && new != MoveKind::Fill {
+                // Both outline operations follow the same geometry; only the owner changed.
+                assert!(
+                    (drawn_len(&new_moves) - drawn_len(&old_moves)).abs() < 1e-6,
+                    "{from:?} -> {to:?}: {} vs {}",
+                    drawn_len(&new_moves),
+                    drawn_len(&old_moves)
+                );
+            }
+        }
+    }
 }

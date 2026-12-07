@@ -25,8 +25,9 @@ $agentDirectory = Join-Path $root 'agent'
 $git = Get-AgentGitState -Root $root
 
 $taskText = Read-AgentTextFile -Path (Join-Path $agentDirectory 'TASK.md')
-$taskTitle = Get-AgentTitle -Text $taskText
-$taskStatus = Get-AgentField -Text $taskText -Name 'Status'
+$task = Get-AgentTaskAssessment -Text $taskText
+$taskTitle = $task.Title
+$taskStatus = $task.Status
 
 $validationText = Read-AgentTextFile -Path (Join-Path $agentDirectory 'VALIDATION.md')
 $validation = Get-AgentValidationState -Text $validationText
@@ -61,12 +62,19 @@ if ($git.IsRepo) {
     Write-Host 'Tree       : n/a'
 }
 
-if ([string]::IsNullOrWhiteSpace($taskTitle)) {
-    Write-Host 'Task       : (no agent/TASK.md)'
-} elseif ([string]::IsNullOrWhiteSpace($taskStatus)) {
-    Write-Host ('Task       : {0} [status unknown]' -f $taskTitle)
-} else {
-    Write-Host ('Task       : {0} [{1}]' -f $taskTitle, $taskStatus)
+switch ($task.State) {
+    'missing' {
+        Write-Host 'Task       : (no agent/TASK.md)'
+    }
+    'untitled' {
+        Write-Host 'Task       : agent/TASK.md exists but has no title' -ForegroundColor Yellow
+    }
+    'unstated' {
+        Write-Host ('Task       : {0} [status unknown]' -f $taskTitle) -ForegroundColor Yellow
+    }
+    default {
+        Write-Host ('Task       : {0} [{1}]' -f $taskTitle, $taskStatus)
+    }
 }
 
 if ($validation.Mode -eq 'NONE' -and $validation.Result -eq 'NONE') {
@@ -108,8 +116,12 @@ foreach ($completed in @('COMPLETE', 'COMPLETED', 'DONE', 'ARCHIVED')) {
 }
 
 $next = ''
-if ([string]::IsNullOrWhiteSpace($taskTitle)) {
+if ($task.State -eq 'missing') {
     $next = 'Create a task: .\scripts\agent-new-task.ps1 -Title "<short title>"'
+} elseif ($task.State -eq 'untitled') {
+    $next = 'agent/TASK.md has no title: add a "# Title" heading or a plain first line'
+} elseif ($task.State -eq 'unstated') {
+    $next = 'agent/TASK.md has no Status line: add "Status: IN PROGRESS" (or COMPLETE)'
 } elseif (-not $taskDone) {
     $next = 'Continue the task in agent/TASK.md, then run .\scripts\agent-verify.ps1'
 } elseif ($validation.Mode -eq 'NONE' -or $validation.Result -eq 'NONE') {

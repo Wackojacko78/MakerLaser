@@ -21,6 +21,81 @@
   honest pause/resume/stop/reconnect) is in `docs/roadmap.md`. It must come from the desktop-owned
   execution state, never from FluidNC head position.
 
+## 2026-12-08: SVG colour follow-up - operation mapping and path mode
+
+- Branch `svg-colour-import`, base `1b38127`, plus uncommitted work (real-UI follow-up). The
+  colour preservation and grouping itself is unchanged.
+- **Initial operation from colour.** On import, a colour group starts on Cut, Score or Engrave
+  only when its colour is exactly a MakerLaser operation colour - Cut `#FF4D4D`, Score `#4D8DFF`,
+  Engrave (Fill) `#3DDC84`, matched ignoring case. Every other colour, including a near one,
+  keeps the non-destructive Score default. There is no nearest-colour or hue mapping
+  (`operationForSvgColour` in `lib/pathReassign.ts`). The Objects panel still shows the source
+  SVG colour independently of the layer colour.
+- **Path selection is now a mode.** Enter it with **Paths** in the tool strip, **Select paths**
+  in Properties, or Alt+click (still a shortcut). In the mode a plain click picks a path,
+  Shift/Ctrl follows the existing additive convention, picked paths are cyan, and Esc, V, Done
+  or selecting an object in the Objects list leaves it. Clicks are hit-tested in world mm
+  against the outlines (nearest wins, ties go to the topmost, 8 screen px tolerance scaled by
+  zoom), so it works on transformed objects at any useful zoom and never on locked ones. This
+  is unit-tested without Konva. **Select connected** and **Move to Cut / Score / Engrave** work
+  from the pick, still as one undo step.
+- Tests: canonical Cut/Score/Engrave colours, unrelated and near colours not guessed, multiple
+  colours to different layers, manual reassignment after import, path hit-testing on four
+  connected rectangle segments, disconnected same-colour geometry, overlapping/nearby lines,
+  transformed objects, zoom levels, locked objects, and object selection before/after the mode.
+- Checks: full `scripts/agent-verify.ps1` - see `agent/VALIDATION.md`.
+
+## 2026-12-08: agent-status reads the real TASK.md format
+
+- `scripts/agent-common.ps1`: `Get-AgentField` now accepts a plain `Status: ...` line as well as
+  `- **Status:** ...` (the colon may be inside or outside the bold), and `Get-AgentTitle` falls
+  back to TASK.md's first ordinary line when the file has no `#` heading. A new
+  `Get-AgentTaskAssessment` reports four states: missing file, no title, no status, valid.
+- `scripts/agent-status.ps1` no longer prints "(no agent/TASK.md)" for a file that exists; it
+  says which part is missing, and the Next hint matches. The current task now shows as
+  `SVG colour import and path operation assignment [COMPLETE]`.
+- Regression test in `scripts/agent-workflow.test.mjs` covers all four states with the current
+  plain-line structure (no `#` heading, plain `Status:` field).
+
+## 2026-12-07: SVG colour import and path operation assignment
+
+- Branch `svg-colour-import`, base commit `1b38127`, plus uncommitted work. This changes SVG
+  import, vector selection and how artwork is assigned to operations; no machine-control code.
+- **SVG colour** (`packages/geometry/src/svg_paint.rs`, wired through `svg_import.rs`): the
+  effective `stroke` and `fill` of every drawn path are resolved from presentation attributes,
+  the `style` attribute, inheritance through groups and `use`/`symbol`, `currentColor`, opacity,
+  stroke width and `visibility`. Hex (3/4/6/8), `rgb()`/`rgba()`, `hsl()`/`hsla()` and common
+  named colours are normalised to `#RRGGBB`; `none` and fully transparent paints are dropped.
+  Not supported (documented): CSS `<style>` rules and class selectors, gradient/pattern paints
+  beyond a `url(...) fallback` colour, and markers.
+- **Grouping**: `import_artwork` now returns `{ objects, warnings }`, one `WorkspaceObject` per
+  distinct visible colour (`logo #FF0000`, or `logo (no colour)` when mixed). The whole artwork
+  is shifted together before it is split, so the groups stay aligned. Single-colour and
+  colourless SVGs import as one object exactly as before, and DXF/images are unchanged.
+- **Persistence**: `VectorData.path_paint` (optional, `#[serde(default)]`, skipped when absent)
+  keeps the per-path stroke/fill. It is import metadata only: the planner, preview and G-code
+  never read it. Older projects load unchanged and `schema_version` stays 1.
+- **Path selection**: Alt+click picks one path (Shift/Ctrl adds or toggles), drawn cyan on the
+  canvas. Properties shows the picked colours, **Move to Cut / Score / Engrave** (Engrave is the
+  Fill layer), **Select connected** and **Clear**. The Layers panel's Assign also moves picked
+  paths. Connected selection is endpoint distance in world coordinates with a 0.05 mm
+  tolerance (closed outlines connect at any vertex), using a grid hash built on demand; colour
+  is never part of connectivity.
+- **Reassignment** (`lib/pathReassign.ts`): geometry is copied unchanged. Every path of an
+  object moves -> its layer changes; some paths -> the object is split, the copy holding them is
+  inserted after it on the target layer. Text/shape objects (with a `source`) are refused. A
+  layer is never deleted automatically; the whole reassignment is one store mutation, so one
+  undo restores it and redo reapplies it.
+- **Tests added**: SVG paint resolution and colour normalisation (geometry), import grouping
+  (rust-core), `path_paint` serialisation and `.mlp` save/load (common/project), planner and
+  toolpath ownership for Cut -> Score -> Fill -> Cut (project), path connectivity/colour helpers,
+  path reassignment, and store path selection + undo/redo (Vitest).
+- Checks on 2026-12-07: the full agent validation (`scripts/agent-verify.ps1`) - see
+  `agent/VALIDATION.md` - plus `cargo test --workspace` (649 tests) and `npm run ui:test` (70
+  files, 1433 tests).
+- **NOT verified on hardware:** nothing here changes the laser, so no machine test is required;
+  the checklist records NOT APPLICABLE.
+
 ## LATEST (2026-12-07, late): frame status freshness and 3 mm MDF defaults
 
 - Branch `fluidnc-discovery`, HEAD `fd26161`, plus uncommitted work. The owner's hardware report:

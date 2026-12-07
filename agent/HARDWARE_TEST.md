@@ -1,30 +1,38 @@
-# Hardware test checklist: Agent-assisted development workflow
+# Hardware test checklist: SVG colour import and path operation assignment
 
 > **Automated agents must not mark hardware tests as passed.** Only the user records observed
-> results on the real machine.
+> results on the real machine. An agent may prepare this checklist, but `PASS` means the user saw
+> it pass and wrote it down here.
 
-- **Build/task identifier:** Agent-assisted development workflow (bootstrap)
-- **Created:** 2026-12-07
-- **Commit or working-tree base:** dbc32d8 (agent-workflow), plus uncommitted work
-- **Machine:** not used for this task. The current test machine is a Two Trees TTS-55 Pro
-  (300 x 300 mm), FluidNC, WebSocket at 192.168.178.39 port 80.
-- **Connection:** n/a for this task
-- **Controller state at start:** n/a
-- **Recorded by:** n/a
+- **Build/task identifier:** SVG colour import and path operation assignment
+- **Created:** 2026-12-07 22:13
+- **Commit or working-tree base:** 1b38127 (svg-colour-import)
+- **Machine:** Two Trees TTS-55 Pro (300 x 300 mm), GRBL 1.1 / FluidNC
+- **Connection:** WebSocket to 192.168.178.39 port 80, or USB serial. This is the current test
+  machine example; change it if the setup differs.
+- **Controller state at start:** not used (no machine test)
+- **Recorded by:** OpenCode (agent): NOT APPLICABLE recorded; no machine result is claimed.
 
 ## Prerequisites
 
-- [ ] n/a
+Not applicable: no machine test is required for this task.
 
 ## Safety setup
 
-- [ ] n/a
+Not applicable: no machine test is required for this task.
 
 ## Test cases
 
+This build changes SVG import, vector path selection, colour grouping metadata and project
+operation assignment only. It does not change machine-control code (connection ownership, Stop,
+Alarm, Unlock, framing, laser power validation, phone authentication) and does not change what
+the laser does for a given layer. The generated Cut / Score / Fill output still goes through the
+existing project, toolpath, G-code and safety pipeline, which is covered by the automated Rust
+tests.
+
 | # | Test | Expected result | Observed result | Result | Evidence |
 |---|---|---|---|---|---|
-| 1 | Repository-only change review | No machine motion, laser output or machine-control code changed | The scripts only read the repository and write local Markdown/log files | NOT APPLICABLE | `git diff --stat` and `agent/REPORT.md` |
+| — | No machine test required | The change is desktop-only: import, selection and layer assignment | | NOT APPLICABLE | agent/VALIDATION.md |
 
 ## Discovered defects
 
@@ -41,10 +49,8 @@
 ## Final hardware-verification status
 
 - **Final hardware-verification status:** NOT APPLICABLE
-- **Summary:** This task adds repository scripts and documentation only. No machine-control
-  behaviour, laser motion or laser output changed, so there is nothing to test on the machine.
-- **Evidence/log references:** automated validation in `agent/VALIDATION.md`
+- **Summary:** This build changes SVG import, vector selection and project operation
+  assignment only; it does not change machine-control or laser behaviour, so no real-machine
+  test is required. No hardware test was performed or claimed.
+- **Evidence/log references:** agent/VALIDATION.md (automated validation only)
 - **Date recorded:** 2026-12-07
-
-Allowed final values: NOT RUN, HARDWARE REQUIRED, PASS, FAIL, NOT APPLICABLE.
-`PASS` may only be written by the user after every test case above passed on the real machine.

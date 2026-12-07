@@ -4,6 +4,29 @@
 
 ### Added
 
+**SVG colours and path assignment**
+- SVG import keeps the effective stroke and fill colour of every path: presentation attributes,
+  the `style` attribute, colours inherited from groups (and `use`/`symbol`), `currentColor`,
+  opacity, stroke width, and hex, `rgb()`/`hsl()` and common named colours, all normalised to
+  `#RRGGBB`. Each distinct visible colour becomes its own object (`logo #FF0000`) so multicolour
+  artwork stays grouped; a single-colour or colourless SVG imports as one object exactly as
+  before. The colour is kept as optional `path_paint` metadata on the vector object, survives
+  save and reopen, and is never read by the planner or G-code.
+- A colour group starts on the operation whose colour it exactly is: **Cut** `#FF4D4D`,
+  **Score** `#4D8DFF` or **Engrave** `#3DDC84` (Fill). Any other colour, including a merely
+  similar one, stays on the non-destructive **Score** layer; nothing is mapped by nearest colour
+  or hue. The original SVG colour is still shown separately in the Objects panel.
+- Path selection is a mode, for picking individual vector paths: enter it with **Paths** in the
+  tool strip, **Select paths** in Properties, or by Alt+clicking a path. In the mode a plain click
+  picks a path, Shift/Ctrl adds or removes (the usual additive keys), picked paths are cyan, and
+  Esc, V or **Done** returns to object selection. **Select connected** adds every path whose ends
+  touch, directly or through other paths (0.05 mm tolerance, colour ignored), and the picked
+  paths move between **Cut**, **Score** and **Engrave** (the Fill layer) as one undo step. The
+  Assign button on a layer moves picked paths too. Geometry is moved unchanged, never rebuilt;
+  a partial move splits the object and a whole move changes its layer. A click is hit-tested in
+  world millimetres with a zoom-scaled tolerance, so it works at any useful zoom, on transformed
+  objects, and never on locked ones. See docs/import.md and docs/canvas-interactions.md.
+
 **Send to Laser**
 - Send to Laser from the toolbar: MakerLaser runs the existing Rust `prepare_job`, then shows a
   pairing panel with the job name, size, a QR code and a manually selectable private LAN address.

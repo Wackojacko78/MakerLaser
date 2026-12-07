@@ -9,6 +9,7 @@ pub mod join;
 pub mod offset;
 pub mod shape_ops;
 pub mod svg_import;
+pub mod svg_paint;
 
 pub use clip::{difference, inflate, intersect, union, xor, JoinType};
 pub use dxf_import::{parse_dxf, DxfImportResult};

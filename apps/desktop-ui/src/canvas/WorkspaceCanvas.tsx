@@ -14,6 +14,7 @@ import { MeasureReadout } from '@/components/MeasureReadout';
 import { PX_PER_MM } from '@/lib/constants';
 import type { Draft } from '@/lib/inlineEdit';
 import { SNAP_PX, freePoint, snapAt, type MeasureItem } from '@/lib/measure';
+import { pathHitToleranceMm } from '@/lib/pathSelection';
 import { isAdditiveSelect } from '@/lib/selectionKeys';
 import { api } from '@/lib/tauri';
 import { compose, decompose, fitView, imageSizeMm, objectsInBox, originInfo } from '@/lib/transform';
@@ -55,7 +56,21 @@ function RasterImage({ data }: { data: ImageObjectData }) {
   return <KImage image={image} width={w * PX_PER_MM} height={h * PX_PER_MM} />;
 }
 
-const VectorShape = memo(function VectorShape({ paths, color }: { paths: Path2D[]; color: string }) {
+const VectorShape = memo(function VectorShape({
+  objectId,
+  paths,
+  color,
+  selectedPaths,
+  selectable,
+}: {
+  objectId: string;
+  paths: Path2D[];
+  color: string;
+  /** Indices of this object's paths picked individually, if any. */
+  selectedPaths?: ReadonlySet<number>;
+  /** False for a locked object: its paths cannot be picked. */
+  selectable: boolean;
+}) {
   // `paths` keeps its identity across edits (see cloneProject), so this is computed once.
   const flat = useMemo(
     () => paths.map((p) => ({ closed: p.closed, points: p.points.flatMap((q) => [q.x * PX_PER_MM, q.y * PX_PER_MM]) })),
@@ -63,20 +78,32 @@ const VectorShape = memo(function VectorShape({ paths, color }: { paths: Path2D[
   );
   return (
     <>
-      {flat.map((p, i) => (
-        <Line
-          key={i}
-          points={p.points}
-          closed={p.closed}
-          stroke={color}
-          strokeWidth={1.4}
-          strokeScaleEnabled={false}
-          hitStrokeWidth={14}
-          // Near-invisible fill so clicking inside a closed shape selects it.
-          fill={p.closed ? 'rgba(255,255,255,0.012)' : undefined}
-          lineJoin="round"
-        />
-      ))}
+      {flat.map((p, i) => {
+        const picked = selectedPaths?.has(i) ?? false;
+        return (
+          <Line
+            key={i}
+            points={p.points}
+            closed={p.closed}
+            stroke={picked ? '#58d7ee' : color}
+            strokeWidth={picked ? 2.6 : 1.4}
+            strokeScaleEnabled={false}
+            hitStrokeWidth={14}
+            // Near-invisible fill so clicking inside a closed shape selects it.
+            fill={p.closed ? 'rgba(255,255,255,0.012)' : undefined}
+            lineJoin="round"
+            onMouseDown={(e: Konva.KonvaEventObject<MouseEvent>) => {
+              // Alt+click picks this one path instead of the whole object. Shift or Ctrl
+              // (the usual additive keys) adds it to the pick or takes it out.
+              if (!selectable || !e.evt.altKey || e.evt.button !== 0) return;
+              e.cancelBubble = true;
+              useProjectStore
+                .getState()
+                .selectPath({ objectId, pathIndex: i }, isAdditiveSelect(e.evt));
+            }}
+          />
+        );
+      })}
     </>
   );
 });
@@ -146,6 +173,8 @@ type Band = { x0: number; y0: number; x1: number; y1: number };
 export function WorkspaceCanvas() {
   const project = useProjectStore((s) => s.project);
   const selected = useProjectStore((s) => s.selected);
+  const pathSelection = useProjectStore((s) => s.pathSelection);
+  const pathMode = useProjectStore((s) => s.pathMode);
   const select = useProjectStore((s) => s.select);
   const setSelection = useProjectStore((s) => s.setSelection);
   const clearSelection = useProjectStore((s) => s.clearSelection);
@@ -210,15 +239,16 @@ export function WorkspaceCanvas() {
     const transformer = transformerRef.current;
     if (!stage || !transformer || !project) return;
     const editable = new Set(project.objects.filter((o) => o.visible && !o.locked).map((o) => o.id));
-    // The Measure tool picks points: nothing can be dragged, resized or rotated while it is on.
-    const ids: string[] = measuring || nodeMode ? [] : selected;
+    // The Measure tool picks points and a path pick has its own handles: nothing can be
+    // dragged, resized or rotated while either is on.
+    const ids: string[] = measuring || nodeMode || pathMode ? [] : selected;
     const nodes = ids
       .filter((id) => editable.has(id))
       .map((id) => stage.findOne((n: Konva.Node) => n.id() === id))
       .filter((n): n is Konva.Node => !!n);
     transformer.nodes(nodes);
     transformer.getLayer()?.batchDraw();
-  }, [selected, project, measuring, nodeMode]);
+  }, [selected, pathMode, project, measuring, nodeMode]);
 
   // A measurement belongs to the drawing it was made on: any change (a move, undo, a new file) clears it.
   useEffect(() => {
@@ -292,6 +322,11 @@ export function WorkspaceCanvas() {
       if (typing) return;
       const selectKey = (e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey;
       if (e.key !== 'Escape' && !selectKey) return;
+      // Esc (or V) leaves path selection and goes back to picking whole objects.
+      if (useProjectStore.getState().pathMode) {
+        useProjectStore.getState().clearPathSelection();
+        return;
+      }
       if (useEditStore.getState().tool === null && draftRef.current === null) return;
       draftRef.current = null;
       setDraft(null);
@@ -340,6 +375,20 @@ export function WorkspaceCanvas() {
           setDraft(draftRef.current);
         }
       }
+      return;
+    }
+    // Path-selection mode: a click anywhere on the picture picks the path under it.
+    if (pathMode) {
+      if (e.evt.button !== 0) return;
+      const p = worldPointer();
+      if (!p) return;
+      useProjectStore
+        .getState()
+        .pickPathAt(
+          { x: p.x / PX_PER_MM, y: p.y / PX_PER_MM },
+          pathHitToleranceMm(useViewStore.getState().scale),
+          isAdditiveSelect(e.evt),
+        );
       return;
     }
     // Empty canvas (bed, grid and overlays do not listen): start a rubber band.
@@ -408,12 +457,25 @@ export function WorkspaceCanvas() {
   const origin = originInfo(project.machine);
   const layerColor = (o: WorkspaceObject) =>
     project.layers.find((l) => l.id === o.layer_id)?.color ?? '#9aa7b4';
+  // Which paths of which object are picked: object id -> path indices.
+  const pickedPaths = new Map<string, Set<number>>();
+  for (const ref of pathSelection) {
+    const set = pickedPaths.get(ref.objectId) ?? new Set<number>();
+    set.add(ref.pathIndex);
+    pickedPaths.set(ref.objectId, set);
+  }
 
   return (
     <div
       className={measuring ? 'workspace measuring' : 'workspace'}
       ref={wrapRef}
-      style={drawTool !== null && !measuring ? { cursor: 'crosshair' } : undefined}
+      style={
+        drawTool !== null && !measuring
+          ? { cursor: 'crosshair' }
+          : pathMode
+            ? { cursor: 'pointer' }
+            : undefined
+      }
       onDoubleClick={() => {
         // The browser's own double-click fires wherever the two clicks land. Konva's needs both
         // clicks on the very same drawn shape, which text and thin outlines often miss.
@@ -477,11 +539,12 @@ export function WorkspaceCanvas() {
                     scaleX={d.scaleX}
                     scaleY={d.scaleY}
                     opacity={preview ? 0.3 : 1}
-                    draggable={!o.locked && !measuring && drawTool === null}
+                    draggable={!o.locked && !measuring && drawTool === null && !pathMode}
                     onMouseDown={(e: Konva.KonvaEventObject<MouseEvent>) => {
                       if (e.evt.button !== 0) return;
                       if (measuring) return; // the Measure tool picks points: it must not select or drag
                       if (drawTool !== null) return; // a drawing tool starts a new shape instead
+                      if (pathMode) return; // path mode picks the path itself, below
                       e.cancelBubble = true; // do not start a rubber band
                       const already = useProjectStore.getState().selected.includes(o.id);
                       if (isAdditiveSelect(e.evt)) select(o.id, true);
@@ -495,7 +558,13 @@ export function WorkspaceCanvas() {
                     }}
                   >
                     {o.kind.type === 'vector' ? (
-                      <VectorShape paths={o.kind.paths} color={layerColor(o)} />
+                      <VectorShape
+                        objectId={o.id}
+                        paths={o.kind.paths}
+                        color={layerColor(o)}
+                        selectedPaths={pickedPaths.get(o.id)}
+                        selectable={!o.locked}
+                      />
                     ) : (
                       <RasterImage data={o.kind} />
                     )}
@@ -551,8 +620,19 @@ export function WorkspaceCanvas() {
       <MeasureReadout />
       <CanvasEditor container={{ left: canvasPos.left, top: canvasPos.top, width: size.w, height: size.h }} />
       <div className="canvas-hint">
-        Wheel: zoom &middot; Middle-drag: pan &middot; Drag empty space: box select &middot; Shift or Ctrl: add to
-        selection &middot; Arrows: nudge (Shift = 10 mm) &middot; Double-click text or a shape: edit it &middot; R E P S T: draw &middot; Esc: leave a drawing tool &middot; N: edit the nodes of an outline
+        {pathMode ? (
+          <>
+            Path selection: click a path to pick it &middot; Shift or Ctrl: add or remove &middot; Select connected and
+            Move to Cut / Score / Engrave are in Properties &middot; Esc or Done: back to objects
+          </>
+        ) : (
+          <>
+            Wheel: zoom &middot; Middle-drag: pan &middot; Drag empty space: box select &middot; Shift or Ctrl: add to
+            selection &middot; Alt+click a path: pick it &middot; Arrows: nudge (Shift = 10 mm) &middot; Double-click text or
+            a shape: edit it &middot; R E P S T: draw &middot; Esc: leave a drawing tool &middot; N: edit the nodes of an
+            outline
+          </>
+        )}
       </div>
     </div>
   );

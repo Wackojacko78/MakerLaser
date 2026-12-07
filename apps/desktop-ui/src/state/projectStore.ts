@@ -2,7 +2,23 @@
 import { api } from '@/lib/tauri';
 import { rotateAbout, scaleAbout, translation, chain, worldBounds } from '@/lib/transform';
 import { TEST_PREFIX, type TestGridResult } from '@/lib/testGrid';
-import type { ProjectFile, Transform2D, UUID, WorkspaceObject } from '@/types/domain';
+import {
+  connectedPaths,
+  dominantColour,
+  hitPath,
+  samePath,
+  uniquePaths,
+  worldPaths,
+  type PathRef,
+} from '@/lib/pathSelection';
+import {
+  findOrCreateLayer,
+  layerKindFor,
+  operationForSvgColour,
+  reassignPaths,
+  type OperationTarget,
+} from '@/lib/pathReassign';
+import type { Point2, ProjectFile, Transform2D, UUID, WorkspaceObject } from '@/types/domain';
 
 const HISTORY_LIMIT = 100;
 const COALESCE_WINDOW_MS = 1000;
@@ -25,6 +41,10 @@ export function cloneProject(p: ProjectFile): ProjectFile {
 interface ProjectState {
   project: ProjectFile | null;
   selected: UUID[];
+  /** Individual vector paths picked inside their objects (empty when whole objects are selected). */
+  pathSelection: PathRef[];
+  /** Path-selection mode is armed: a canvas click picks a path instead of an object. */
+  pathMode: boolean;
   past: ProjectFile[];
   future: ProjectFile[];
   /** Incremented on every change; the toolpath preview is valid only for one revision. */
@@ -39,7 +59,25 @@ interface ProjectState {
   select: (id: UUID, additive?: boolean) => void;
   setSelection: (ids: UUID[]) => void;
   clearSelection: () => void;
+  /** Arms path-selection mode (a click on the canvas then picks a path). */
+  enterPathMode: () => void;
+  /** Leaves path-selection mode and clears the pick. */
+  exitPathMode: () => void;
+  /** Picks the path under a workspace point, if any; additive follows Shift/Ctrl. */
+  pickPathAt: (point: Point2, toleranceMm: number, additive?: boolean) => PathRef | null;
+  /** Picks one path of an object; additive toggles it in or out. */
+  selectPath: (ref: PathRef, additive?: boolean) => void;
+  setPathSelection: (refs: PathRef[]) => void;
+  clearPathSelection: () => void;
+  /** Adds every path geometrically connected to `ref` to the pick. */
+  selectConnectedPaths: (ref: PathRef, additive?: boolean) => void;
+  /** Moves the picked paths to the Cut, Score or Engrave operation (one undo step). */
+  reassignSelectedPaths: (target: OperationTarget) => void;
+  /** Moves the picked paths to an existing layer (one undo step). */
+  assignPathsToLayer: (layerId: UUID) => void;
   addObject: (object: WorkspaceObject) => void;
+  /** Adds several objects as ONE undo step (an SVG import can be several colour groups). */
+  addObjects: (objects: WorkspaceObject[]) => void;
   transformMany: (updates: Record<UUID, Transform2D>) => void;
   nudgeSelected: (dx: number, dy: number) => void;
   scaleSelectedAbout: (sx: number, sy: number) => void;
@@ -57,9 +95,19 @@ interface ProjectState {
   isDirty: () => boolean;
 }
 
+/**
+ * The objects that hold the selected paths, as a whole-object selection: the Transformer,
+ * the Properties panel and layer assignment all keep working while paths are picked.
+ */
+function objectsOf(refs: readonly PathRef[]): UUID[] {
+  return [...new Set(refs.map((r) => r.objectId))];
+}
+
 export const useProjectStore = create<ProjectState>((set, get) => ({
   project: null,
   selected: [],
+  pathSelection: [],
+  pathMode: false,
   past: [],
   future: [],
   revision: 0,
@@ -74,6 +122,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         project,
         filePath,
         selected: [],
+        pathSelection: [],
+        pathMode: false,
         past: [],
         future: [],
         revision,
@@ -112,22 +162,101 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
           ? s.selected.filter((x) => x !== id)
           : [...s.selected, id]
         : [id],
+      pathSelection: [],
+      pathMode: false,
     })),
 
-  setSelection: (ids) => set({ selected: ids }),
-  clearSelection: () => set({ selected: [] }),
+  setSelection: (ids) => set({ selected: ids, pathSelection: [], pathMode: false }),
+  clearSelection: () => set({ selected: [], pathSelection: [], pathMode: false }),
 
-  addObject: (object) => {
+  enterPathMode: () => set({ pathMode: true }),
+
+  exitPathMode: () => set({ pathMode: false, pathSelection: [] }),
+
+  pickPathAt: (point, toleranceMm, additive = false) => {
+    const project = get().project;
+    if (!project) return null;
+    // Drawing order, so a click on overlapping lines picks the one on top.
+    const ordered = project.objects
+      .filter((o) => o.visible && !o.locked)
+      .sort((a, b) => a.z_index - b.z_index);
+    const hit = hitPath(worldPaths(ordered), point, toleranceMm);
+    if (hit) {
+      get().selectPath(hit, additive);
+    } else if (!additive) {
+      set({ pathSelection: [] });
+    }
+    return hit;
+  },
+
+  selectPath: (ref, additive = false) =>
+    set((s) => {
+      const exists = s.pathSelection.some((r) => samePath(r, ref));
+      const pathSelection = additive
+        ? exists
+          ? s.pathSelection.filter((r) => !samePath(r, ref))
+          : [...s.pathSelection, ref]
+        : [ref];
+      return { pathSelection, pathMode: true, selected: objectsOf(pathSelection) };
+    }),
+
+  setPathSelection: (refs) => {
+    const pathSelection = uniquePaths(refs);
+    set({ pathSelection, pathMode: true, selected: objectsOf(pathSelection) });
+  },
+
+  clearPathSelection: () => set({ pathSelection: [], pathMode: false }),
+
+  selectConnectedPaths: (ref, additive = false) => {
+    const { project, pathSelection } = get();
+    if (!project) return;
+    const connected = connectedPaths(worldPaths(project.objects), ref);
+    get().setPathSelection(additive ? [...pathSelection, ...connected] : connected);
+  },
+
+  reassignSelectedPaths: (target) => {
+    const refs = get().pathSelection;
+    if (refs.length === 0) return;
+    let moved: PathRef[] = [];
     get().mutate((p) => {
-      const o: WorkspaceObject = { ...object, transform: { ...object.transform } };
-      if (o.layer_id === null) {
-        // Vectors default to Score (non-destructive); the user promotes them to Cut.
-        const wanted = o.kind.type === 'image' ? 'image' : 'score';
-        o.layer_id = p.layers.find((l) => l.kind === wanted)?.id ?? null;
-      }
-      p.objects.push(o);
+      const layer = findOrCreateLayer(p, layerKindFor(target));
+      moved = reassignPaths(p, refs, layer.id).moved;
     });
-    set({ selected: [object.id] });
+    set({ pathSelection: moved, pathMode: true, selected: objectsOf(moved) });
+  },
+
+  assignPathsToLayer: (layerId) => {
+    const refs = get().pathSelection;
+    if (refs.length === 0) return;
+    let moved: PathRef[] = [];
+    get().mutate((p) => {
+      moved = reassignPaths(p, refs, layerId).moved;
+    });
+    set({ pathSelection: moved, pathMode: true, selected: objectsOf(moved) });
+  },
+
+  addObject: (object) => get().addObjects([object]),
+
+  addObjects: (objects) => {
+    if (objects.length === 0) return;
+    get().mutate((p) => {
+      for (const object of objects) {
+        const o: WorkspaceObject = { ...object, transform: { ...object.transform } };
+        if (o.layer_id === null) {
+          // SVG geometry whose colour is exactly a MakerLaser operation colour starts on
+          // that operation. Anything else keeps the old, non-destructive Score default: an
+          // arbitrary colour is never guessed into a Cut (see lib/pathReassign.ts).
+          const target = o.kind.type === 'vector' ? operationForSvgColour(dominantColour(o)) : null;
+          const wanted = o.kind.type === 'image' ? 'image' : target ? layerKindFor(target) : 'score';
+          o.layer_id =
+            p.layers.find((l) => l.kind === wanted)?.id ??
+            p.layers.find((l) => l.kind === 'score')?.id ??
+            null;
+        }
+        p.objects.push(o);
+      }
+    });
+    set({ selected: objects.map((o) => o.id), pathSelection: [], pathMode: false });
   },
 
   transformMany: (updates) => {
@@ -207,7 +336,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     get().mutate((p) => {
       p.objects = p.objects.filter((o) => !ids.has(o.id) || o.locked);
     });
-    set({ selected: [] });
+    set({ selected: [], pathSelection: [], pathMode: false });
   },
 
   addTestGrid: (grid) => {
@@ -220,7 +349,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       p.layers.push(...grid.layers.map((l) => ({ ...l, raster: { ...l.raster } })));
       p.objects.push(...grid.objects.map((o) => ({ ...o, transform: { ...o.transform } })));
     });
-    set({ selected: [] });
+    set({ selected: [], pathSelection: [], pathMode: false });
   },
   removeTestGrid: () => {
     const project = get().project;
@@ -231,7 +360,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       p.layers = p.layers.filter((l) => !old.has(l.id));
       p.objects = p.objects.filter((o) => o.layer_id === null || !old.has(o.layer_id));
     });
-    set({ selected: [] });
+    set({ selected: [], pathSelection: [], pathMode: false });
     return old.size;
   },
   duplicateSelected: () => {
@@ -251,7 +380,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         created.push(copy.id);
       }
     });
-    set({ selected: created });
+    set({ selected: created, pathSelection: [], pathMode: false });
   },
 
   undo: () =>
@@ -263,6 +392,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         past: s.past.slice(0, -1),
         future: [s.project, ...s.future],
         selected: [],
+        pathSelection: [],
+        pathMode: false,
         revision: s.revision + 1,
         lastCoalesce: null,
       };
@@ -277,6 +408,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         past: [...s.past, s.project],
         future: s.future.slice(1),
         selected: [],
+        pathSelection: [],
+        pathMode: false,
         revision: s.revision + 1,
         lastCoalesce: null,
       };
