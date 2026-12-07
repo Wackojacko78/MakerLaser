@@ -505,6 +505,8 @@ mod tests {
         assert_eq!(laser.protocol, NetProtocol::Telnet);
         assert_eq!(laser.port, port);
         assert_eq!(laser.state, Some(MachineState::Idle));
+        // A genuine Telnet endpoint must stay Telnet on the wire too.
+        assert_eq!(serde_json::to_value(laser).unwrap()["protocol"], "telnet");
 
         let seen = server.join().unwrap();
         let sent: Vec<u8> = seen.payloads.concat();
@@ -515,6 +517,33 @@ mod tests {
         assert!(!sent.contains(&b'~'));
         assert!(!sent.contains(&0x18));
         assert!(seen.closed, "the probe connection must be closed");
+    }
+
+    #[test]
+    fn the_report_names_the_probed_protocols_the_way_the_connection_panel_expects() {
+        // The hardware case: FluidNC's WebSocket on port 80 and its Telnet service on 23.
+        // The WebSocket entry must never be labelled Telnet just because both are TCP.
+        let (ws_port, ws_server) = spawn_websocket_identifier();
+        let (telnet_port, telnet_server) = spawn_telnet_identifier();
+        let cancel = AtomicBool::new(false);
+        let report = discover_hosts_with(
+            vec!["127.0.0.1".parse().unwrap()],
+            &config(ws_port, telnet_port),
+            &cancel,
+            &|_, _| {},
+            probe_host,
+        );
+        let laser = &report.lasers[0];
+        let json = serde_json::to_value(laser).unwrap();
+        assert_eq!(json["protocol"], "websocket");
+        assert_eq!(json["port"], ws_port);
+        assert_eq!(json["transports"][0]["protocol"], "websocket");
+        assert_eq!(json["transports"][0]["port"], ws_port);
+        assert_eq!(json["transports"][1]["protocol"], "telnet");
+        assert_eq!(json["transports"][1]["port"], telnet_port);
+
+        ws_server.join().unwrap();
+        telnet_server.join().unwrap();
     }
 
     #[test]

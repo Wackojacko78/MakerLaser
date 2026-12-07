@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  connectionOf,
+  describeConnection,
+  effectivePort,
+  isNetwork,
+} from '@/lib/connectionSettings';
 import {
   applyDiscoverySelection,
   canDiscover,
@@ -8,7 +14,14 @@ import {
   discoveryStatusText,
   discoveryTransportText,
 } from '@/lib/laserDiscovery';
-import type { ConnectionSettings, DiscoveredLaser, DiscoveryReport } from '@/types/domain';
+import { useProjectStore } from '@/state/projectStore';
+import type {
+  ConnectionSettings,
+  DiscoveredLaser,
+  DiscoveryReport,
+  MachineProfile,
+  ProjectFile,
+} from '@/types/domain';
 
 const laser: DiscoveredLaser = {
   host: '192.168.1.39',
@@ -183,5 +196,126 @@ describe('discovery UI helpers', () => {
       host: '192.168.1.39',
       port: 80,
     });
+  });
+
+  it('keeps a genuine Telnet endpoint as Telnet on port 23', () => {
+    const telnet: DiscoveredLaser = {
+      ...laser,
+      protocol: 'telnet',
+      port: 23,
+      transports: [{ protocol: 'telnet', port: 23 }],
+    };
+    expect(discoveryTransportText(telnet)).toBe('Telnet :23');
+    expect(discoveryAlternativesText(telnet)).toBeNull();
+    expect(connectionFromLaser(telnet)).toEqual({
+      kind: 'telnet',
+      host: '192.168.1.39',
+      port: 23,
+    });
+  });
+});
+
+const machineWith = (connection?: ConnectionSettings): MachineProfile =>
+  ({
+    id: 'machine-1',
+    name: 'TwoTrees TTS-55 Pro',
+    controller: 'grbl1_1',
+    bed_width_mm: 300,
+    bed_height_mm: 300,
+    origin: 'bottom_left',
+    max_feed_rate_mm_min: 3000,
+    max_spindle_value: 1000,
+    homing_supported: false,
+    air_assist_supported: true,
+    baud_rate: 115200,
+    connection,
+  }) as MachineProfile;
+
+const projectWith = (connection?: ConnectionSettings): ProjectFile =>
+  ({
+    name: 'panel test',
+    machine: machineWith(connection),
+    objects: [],
+    layers: [],
+    settings: {},
+  }) as unknown as ProjectFile;
+
+// The repository's Vitest environment is plain Node with no DOM, so these assert the exact
+// project-store state the Connection panel binds to (and the text it formats from it), rather
+// than rendering React markup. The mutation below is the same one LaserDiscoveryPanel's
+// "Use this laser" handler performs.
+describe('connection panel after choosing a discovered laser', () => {
+  beforeEach(() => {
+    useProjectStore.setState({
+      project: null,
+      selected: [],
+      past: [],
+      future: [],
+      revision: 0,
+      savedRevision: 0,
+      lastCoalesce: null,
+    });
+  });
+
+  function choose(found: DiscoveredLaser) {
+    useProjectStore.getState().mutate((project) => {
+      project.machine.connection = applyDiscoverySelection(
+        connectionOf(project.machine),
+        found,
+      );
+    }, 'machine-connection-discovered');
+    return useProjectStore.getState().project!;
+  }
+
+  it('switches to Wi-Fi (FluidNC) with the discovered host and port, not just a toast', () => {
+    useProjectStore.setState({ project: projectWith(undefined) });
+    const found: DiscoveredLaser = {
+      ...laser,
+      host: '192.168.178.39',
+      port: 80,
+      transports: [
+        { protocol: 'websocket', port: 80 },
+        { protocol: 'telnet', port: 23 },
+      ],
+    };
+
+    const project = choose(found);
+    const connection = connectionOf(project.machine);
+
+    expect(connection).toEqual({
+      kind: 'websocket',
+      host: '192.168.178.39',
+      port: 80,
+    });
+    expect(isNetwork(project.machine)).toBe(true);
+    expect(effectivePort(connection)).toBe(80);
+    // Exactly the line the Connection panel shows under the address.
+    expect(describeConnection(connection)).toBe(
+      'WebSocket (FluidNC) 192.168.178.39:80',
+    );
+  });
+
+  it('shows the Telnet address and port for a genuine Telnet result', () => {
+    useProjectStore.setState({ project: projectWith(undefined) });
+    const found: DiscoveredLaser = {
+      ...laser,
+      host: '192.168.178.39',
+      protocol: 'telnet',
+      port: 23,
+      transports: [{ protocol: 'telnet', port: 23 }],
+    };
+
+    const project = choose(found);
+    const connection = connectionOf(project.machine);
+
+    expect(connection).toEqual({
+      kind: 'telnet',
+      host: '192.168.178.39',
+      port: 23,
+    });
+    expect(isNetwork(project.machine)).toBe(true);
+    expect(describeConnection(connection)).toBe(
+      'Telnet / raw TCP 192.168.178.39:23',
+    );
   });
 });

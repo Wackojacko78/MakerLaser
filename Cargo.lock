@@ -1966,6 +1966,7 @@ dependencies = [
  "if-addrs",
  "log",
  "serde",
+ "serde_json",
  "serialport",
  "thiserror 1.0.69",
 ]

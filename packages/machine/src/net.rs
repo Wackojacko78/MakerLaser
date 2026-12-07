@@ -42,10 +42,16 @@ pub(crate) const OP_PING: u8 = 0x9;
 pub(crate) const OP_PONG: u8 = 0xA;
 
 /// How to reach a network controller.
+///
+/// The serialized names deliberately match `ConnectionKind` in `makerlaser-common`
+/// (`"websocket"` / `"telnet"`): the discovery report is fed straight into the front end's
+/// saved connection settings. Serde's snake_case would turn `WebSocket` into `"web_socket"`,
+/// which the UI does not recognise as a network connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub enum NetProtocol {
+    #[serde(rename = "websocket")]
     WebSocket,
+    #[serde(rename = "telnet")]
     Telnet,
 }
 
@@ -1117,5 +1123,20 @@ mod tests {
         );
         assert!(!link.is_open(), "a lost link must report closed");
         assert!(start.elapsed() >= PROBE_AFTER + LOST_AFTER - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_discovery_wire_names_match_the_connection_kind_names() {
+        // The discovery report goes straight into the front end's ConnectionSettings, whose
+        // ConnectionKind accepts exactly "websocket" and "telnet". Serde's snake_case would
+        // otherwise turn WebSocket into "web_socket" and the UI would treat it as Telnet.
+        assert_eq!(
+            serde_json::to_string(&NetProtocol::WebSocket).unwrap(),
+            "\"websocket\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NetProtocol::Telnet).unwrap(),
+            "\"telnet\""
+        );
     }
 }
