@@ -14,7 +14,8 @@ use makerlaser_common::machine::{ConnectionKind, ConnectionSettings};
 use makerlaser_common::project::{JobOrigin, StartFrom};
 use makerlaser_common::{BoundingBox, MachineProfile, ProjectFile};
 use makerlaser_machine::{
-    AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, NetProtocol, Simulator,
+    AvailablePort, GrblController, GrblStatus, JobEvent, MachineError, MachineState, NetProtocol,
+    Simulator,
 };
 use serde::Serialize;
 use tauri::{Emitter, State};
@@ -265,6 +266,15 @@ pub(crate) fn connect_machine(
         }
     }
     let mut controller = state.controller()?;
+    // Checked while the controller lock is held, and after the slow address parsing above, so a
+    // discovery start cannot slip in between this check and the actual connect. Discovery claims
+    // its slot before probing, and its blocker fails while this lock is held.
+    if state.discovery_active() {
+        return Err(
+            "A network search is running. Wait for it to finish or cancel it before connecting."
+                .to_string(),
+        );
+    }
     if controller.is_connected() {
         return Err("Already connected. Disconnect first.".to_string());
     }
@@ -366,10 +376,36 @@ pub fn machine_home(state: State<'_, AppState>) -> Result<(), String> {
     controller.home().map_err(|e| e.to_string())
 }
 
+/// The controller's state read back after `$X`.
+///
+/// `state` is `None` when the unlock command was accepted but the follow-up status query
+/// failed. Callers must then say that the command was sent, never that the machine is ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnlockReport {
+    pub state: Option<MachineState>,
+}
+
+/// Clears a FluidNC/GRBL alarm lock through the one controller connection and reads the state
+/// back. `$X` only clears a lock: this never jogs, frames, starts or resumes a program, and it
+/// never switches the laser on. A running job owns the controller, so unlock is refused then.
+pub(crate) fn unlock_machine(state: &AppState) -> Result<UnlockReport, String> {
+    if is_running(state) {
+        return Err("A job is running. Stop it before unlocking the machine.".to_string());
+    }
+    let mut controller = state.controller()?;
+    if !controller.is_connected() {
+        return Err("No machine or simulator is connected.".to_string());
+    }
+    controller.unlock().map_err(|e| e.to_string())?;
+    // `$X` waits for the controller's own ok/error reply. The status read afterwards is what
+    // says whether the lock really cleared; without it the result is only "sent".
+    let state = controller.query_status().ok().map(|status| status.state);
+    Ok(UnlockReport { state })
+}
+
 #[tauri::command(async)]
 pub fn machine_unlock(state: State<'_, AppState>) -> Result<(), String> {
-    let mut controller = state.controller()?;
-    controller.unlock().map_err(|e| e.to_string())
+    unlock_machine(&state).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -836,6 +872,147 @@ mod tests {
         assert!(!flag.load(Ordering::SeqCst));
     }
 
+    /// A controller that records what Unlock does to it and reports a fixed state.
+    struct UnlockTestController {
+        state: MachineState,
+        unlock_calls: Arc<std::sync::atomic::AtomicUsize>,
+        program_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl makerlaser_machine::Controller for UnlockTestController {
+        fn connect(&mut self, _port_name: &str, _baud_rate: u32) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn disconnect(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn is_connected(&self) -> bool {
+            true
+        }
+
+        fn query_status(&mut self) -> makerlaser_machine::Result<GrblStatus> {
+            Ok(GrblStatus {
+                state: self.state,
+                position: makerlaser_machine::Position3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                is_machine_position: true,
+                feed_rate_mm_min: 0.0,
+                spindle_value: 0.0,
+            })
+        }
+
+        fn jog(
+            &mut self,
+            _dx_mm: f64,
+            _dy_mm: f64,
+            _feed_mm_min: f64,
+        ) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn home(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn unlock(&mut self) -> makerlaser_machine::Result<()> {
+            self.unlock_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn set_origin(&mut self) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn frame(
+            &mut self,
+            _min: (f64, f64),
+            _max: (f64, f64),
+            _feed_mm_min: f64,
+        ) -> makerlaser_machine::Result<()> {
+            Ok(())
+        }
+
+        fn run_program(
+            &mut self,
+            _lines: &[String],
+            _control: &makerlaser_machine::JobControl,
+            _on_event: &mut dyn FnMut(JobEvent<'_>),
+        ) -> makerlaser_machine::Result<()> {
+            self.program_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn realtime_handle(&self) -> Option<Arc<dyn makerlaser_machine::RealtimeControl>> {
+            None
+        }
+    }
+
+    fn state_with_controller(
+        machine_state: MachineState,
+    ) -> (
+        AppState,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let state = AppState::default();
+        let unlock_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let program_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        *state.controller.lock().unwrap() = Box::new(UnlockTestController {
+            state: machine_state,
+            unlock_calls: unlock_calls.clone(),
+            program_calls: program_calls.clone(),
+        });
+        (state, unlock_calls, program_calls)
+    }
+
+    #[test]
+    fn unlock_reports_the_controller_state_and_never_starts_a_program() {
+        let (state, unlock_calls, program_calls) = state_with_controller(MachineState::Idle);
+
+        let report = unlock_machine(&state).unwrap();
+
+        assert_eq!(report.state, Some(MachineState::Idle));
+        assert_ne!(report.state, Some(MachineState::Alarm));
+        assert_eq!(unlock_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            program_calls.load(Ordering::SeqCst),
+            0,
+            "unlock must never run a program"
+        );
+    }
+
+    #[test]
+    fn a_controller_that_stays_in_alarm_is_not_reported_as_unlocked() {
+        let (state, _, _) = state_with_controller(MachineState::Alarm);
+
+        let report = unlock_machine(&state).unwrap();
+
+        assert_eq!(report.state, Some(MachineState::Alarm));
+    }
+
+    #[test]
+    fn unlock_needs_a_connected_machine() {
+        let state = AppState::default();
+        let err = unlock_machine(&state).unwrap_err();
+        assert!(err.contains("No machine"), "{err}");
+    }
+
+    #[test]
+    fn unlock_is_refused_while_a_job_is_running() {
+        let (state, unlock_calls, _) = state_with_controller(MachineState::Alarm);
+        state.job_running.store(true, Ordering::SeqCst);
+
+        let err = unlock_machine(&state).unwrap_err();
+
+        assert!(err.contains("job is running"), "{err}");
+        assert_eq!(unlock_calls.load(Ordering::SeqCst), 0);
+    }
+
     fn prepared_state() -> AppState {
         let state = AppState::default();
         crate::state::install_test_job(&state, StartFrom::CurrentPosition);
@@ -978,6 +1155,23 @@ mod send_api_tests {
 
         connect_machine(&state, String::new(), 115_200, true).unwrap();
         assert_eq!(send_token(&state), first);
+    }
+
+    #[test]
+    fn unlock_keeps_the_prepared_job_and_the_send_token() {
+        let state = prepared_state();
+        let token = send_token(&state);
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+
+        let report = unlock_machine(&state).unwrap();
+
+        assert_eq!(report.state, Some(MachineState::Idle));
+        assert!(state.prepared.lock().unwrap().is_some());
+        assert_eq!(send_token(&state), token);
+        assert!(
+            !is_running(&state),
+            "unlock must not start the prepared job"
+        );
     }
 
     #[test]

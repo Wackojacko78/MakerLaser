@@ -1,6 +1,70 @@
 # MakerLaser: where we are up to
 
-## LATEST (2026-12-06): Send to Laser phone remote and desktop pairing
+## LATEST (2026-12-07): Phone Unlock and Stop recovery
+
+- Branch `fluidnc-discovery`, started at `41196c5` ("Merge Send to Laser phone remote"). The tree
+  already had uncommitted FluidNC discovery work; all of it was kept.
+- **Backend.** `Controller::unlock()` still sends only `$X`. The GRBL layer now has a testable
+  `unlock_on` helper, and `unlock_machine` in `apps/rust-core/src/commands/machine_cmds.rs` is
+  shared by the desktop command and the phone API. It refuses while a job runs, requires a
+  connected controller, sends `$X`, then reads the controller state back. If the state cannot be
+  read the result is "sent", never "ready".
+- **Phone API.** Authenticated `POST /api/unlock` in `apps/rust-core/src/send_api/router.rs`, with
+  `UnlockResponse` in `protocol.rs`. Like Stop and Status it needs no prepared job, and it keeps
+  the prepared snapshot and the Send token. Outcomes: `unlocked` (controller reports Idle),
+  `not_ready` (Hold, Door, ...), `sent` (unconfirmed). A controller still in Alarm returns
+  `409 machine_locked`, a lost reply returns `409 machine_timeout`, and a disconnected machine
+  returns `409 machine_disconnected`.
+- **Phone page.** A Machine recovery card with an amber Unlock machine button (52 px high). It is
+  enabled while the machine is idle, highlighted in Alarm or after STOP, reads "Unlocking…" while
+  pending, cannot submit twice, and shows confirmed, unconfirmed or failed results. Jog, Frame and
+  Start are disabled while the controller reports Alarm; STOP is unchanged and stays available
+  until the session expires. The technical `$X` detail is only in the expandable diagnostic.
+- **Stop is unchanged:** abort flag, clear user origin, real-time soft reset. Unlock does not
+  clear the prepared job, rotate the token, resume the stream, reset the abort flag, move the head
+  or switch the laser on.
+- **Tests.** Exact `$X`-only emission at the GRBL layer; unlock refused while running, while the
+  controller is busy and when disconnected; a controller that stays in Alarm is not success; the
+  authenticated route; prepared job and token kept; a poisoned controller lock is a `500`;
+  post-unlock outcome mapping; Vitest coverage for Alarm gating, the unlock API call and feedback
+  states.
+- **Pre-existing issues repaired so validation could run (not part of this feature):**
+  `DiscoveryScan` now derives `Debug` (the uncommitted discovery test did not compile), and
+  `docs/api.md` now lists `machine_discover` and `machine_discovery_cancel` (the uncommitted
+  commands made `check-docs` fail).
+- Checks run on 2026-12-07: `cargo fmt --all -- --check`, `cargo test --workspace --no-fail-fast`
+  (598 tests), `cargo clippy --workspace --all-targets`, `npm run ui:typecheck`, `npm run ui:test`
+  (68 files, 1398 tests), `npm run ui:lint`, `npm run ui:build`, `node scripts/check-docs.mjs`
+  (0 errors, 1 pre-existing warning) and `node --test scripts/check-docs.test.mjs` (22 tests).
+- **NOT yet verified:** Unlock on a real iPhone against the TTS-55 Pro and FluidNC. The server and
+  page are covered only by Rust and Vitest tests. Manual checklist:
+  1. Start MakerLaser and connect to FluidNC over WebSocket (port 80 for firmware that uses it).
+  2. Prepare a harmless job (scrap material, low power) and press Send to Laser.
+  3. Scan the QR code; confirm the phone shows Connected and the job details.
+  4. Confirm the machine shows IDLE and Frame/Start are enabled.
+  5. During a safe non-cutting or low-risk run, press STOP.
+  6. Note the controller state (FluidNC display or `/api/status`) and the phone card
+     (Disconnected, ALARM or state unknown).
+  7. Press Unlock machine once.
+  8. Confirm the button reads "Unlocking…", cannot be tapped again, and no success is claimed
+     before the response arrives.
+  9. Confirm FluidNC leaves Alarm after `$X` where it can be cleared, and that the page says
+     unlocked or honestly says it is still locked / unconfirmed.
+  10. Watch the head and laser: Unlock must cause no motion, no framing and no laser output.
+  11. Confirm the stopped job does not resume.
+  12. Frame only after the normal readiness checks; it must be refused while still in Alarm.
+  13. Start only through the normal prepared-job confirmation.
+  14. Disconnect the machine in MakerLaser and press Unlock: a clear message, no crash.
+  15. Double-tap Unlock: only one request is sent.
+  16. Pair a new job so the old token expires, then press Unlock: the new-QR-code message appears.
+  17. Pull the desktop-to-laser connection during Unlock: a timeout or disconnect message, never
+      a false success.
+  18. Confirm only MakerLaser Desktop owns the FluidNC WebSocket (no second client from the
+      phone).
+  19. On an iPhone in portrait, check the card, button, feedback and diagnostic without overflow.
+  20. Confirm STOP stays visible and works throughout.
+
+## 2026-12-06: Send to Laser phone remote and desktop pairing
 
 - Branch `fluidnc-discovery`, after merging the prepared-job core and the Phase 2 local API.
 - **Prepared job core (merged):** `prepare_job` snapshots the validated Rust-side generated job, the

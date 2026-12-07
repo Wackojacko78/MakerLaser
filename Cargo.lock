@@ -1963,6 +1963,7 @@ dependencies = [
 name = "makerlaser-machine"
 version = "0.1.0"
 dependencies = [
+ "if-addrs",
  "log",
  "serde",
  "serialport",
@@ -1998,7 +1999,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "env_logger",
- "if-addrs",
  "image",
  "log",
  "makerlaser-common",

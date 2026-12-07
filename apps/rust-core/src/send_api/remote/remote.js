@@ -74,17 +74,60 @@ export function controlAvailability({
   connected,
   busy,
   jobRunning,
+  machineState,
   canJog,
   canFrame,
   canStart,
 }) {
   const idle = !expired && !networkError && !working && connected && !busy && !jobRunning;
+  // An Alarm locks out motion and G-code, so Frame, Start and Jog must not look available
+  // even if the prepared-job flags have not caught up yet. Unlock is exactly for this state.
+  const locked = machineState === 'alarm';
   return {
-    jog: idle && canJog === true,
-    frame: idle && canFrame === true,
-    start: idle && canStart === true,
+    jog: idle && !locked && canJog === true,
+    frame: idle && !locked && canFrame === true,
+    start: idle && !locked && canStart === true,
+    unlock: idle,
     // Stop stays reachable until the session itself expires, even while reconnecting.
     stop: !expired,
+  };
+}
+
+/** Maps an unlock API result to what the phone shows. Only a controller-reported state can
+ *  turn this into a success message; an accepted HTTP request on its own cannot. */
+export function unlockFeedback(result) {
+  const data = result && result.data;
+  if (result && result.ok && data && typeof data.outcome === 'string') {
+    const state =
+      typeof data.machine_state === 'string'
+        ? data.machine_state.toUpperCase()
+        : 'not read';
+    const diagnostic = `Command $X · machine state: ${state}`;
+    if (data.outcome === 'unlocked') {
+      return {
+        tone: 'ok',
+        message:
+          data.message ||
+          'Machine unlocked. Check the head position before framing or starting.',
+        diagnostic,
+      };
+    }
+    return {
+      tone: 'warn',
+      message:
+        data.message ||
+        'Unlock was sent, but recovery is not confirmed. Check the machine display.',
+      diagnostic,
+    };
+  }
+  const code =
+    data && data.error && typeof data.error.code === 'string'
+      ? data.error.code
+      : 'request_failed';
+  return {
+    tone: 'danger',
+    message: apiErrorMessage(result),
+    diagnostic: `Command $X · HTTP ${result ? result.status : 'no response'} · ${code}`,
   };
 }
 
@@ -197,6 +240,7 @@ export function createApi(token, fetchImpl = (...args) => fetch(...args)) {
     frame: () => request('POST', '/api/frame'),
     start: () => request('POST', '/api/start'),
     stop: () => request('POST', '/api/stop'),
+    unlock: () => request('POST', '/api/unlock'),
   };
 }
 
@@ -249,6 +293,9 @@ function main() {
   let lastConnected = null;
   let lastJobRunning = null;
   let lastBusy = null;
+  let stopSent = false;
+  let unlockPending = false;
+  let unlockState = null;
 
   if (fromHash) {
     saveToken(storage, fromHash);
@@ -265,7 +312,15 @@ function main() {
   }
 
   const api = createApi(token);
-  const startGate = createStartGate(() => runAction(() => api.start()));
+  const startGate = createStartGate(async () => {
+    const result = await runAction(() => api.start());
+    if (result && result.ok) {
+      stopSent = false;
+      unlockState = null;
+      renderUnlock();
+    }
+    return result;
+  });
   const stepButtons = [];
 
   function setText(id, text) {
@@ -299,6 +354,7 @@ function main() {
     }
     clearError();
     renderConnection();
+    renderUnlock();
     applyControls();
   }
 
@@ -373,6 +429,11 @@ function main() {
     setText('job-state', jobText);
   }
 
+  function machineStateName() {
+    const machine = status && status.machine;
+    return machine && typeof machine.state === 'string' ? machine.state : '';
+  }
+
   function applyControls() {
     const available = controlAvailability({
       expired,
@@ -381,6 +442,7 @@ function main() {
       connected: Boolean(status && status.connected),
       busy: Boolean(status && status.busy),
       jobRunning: Boolean(status && status.job_running),
+      machineState: machineStateName(),
       canJog: Boolean(job && job.can_jog),
       canFrame: Boolean(job && job.can_frame),
       canStart: Boolean(job && job.can_start),
@@ -399,8 +461,80 @@ function main() {
     }
     for (const button of stepButtons) button.disabled = !available.jog;
 
+    const unlock = byId('unlock');
+    if (unlock) {
+      unlock.disabled = !available.unlock;
+      unlock.textContent = unlockPending ? 'Unlocking…' : 'Unlock machine';
+      unlock.setAttribute('aria-busy', unlockPending ? 'true' : 'false');
+    }
+
     const stop = byId('stop');
     if (stop) stop.disabled = !available.stop;
+  }
+
+  function renderUnlock() {
+    const card = byId('recovery');
+    const current = machineStateName();
+    const connected = Boolean(status && status.connected);
+    if (card) {
+      card.classList.toggle(
+        'attention',
+        !expired && (current === 'alarm' || stopSent),
+      );
+    }
+
+    const stateLabel = byId('recovery-state');
+    if (stateLabel) {
+      if (expired) stateLabel.textContent = 'Session expired';
+      else if (!status) stateLabel.textContent = 'Waiting for status';
+      else if (!connected) stateLabel.textContent = 'Disconnected';
+      else stateLabel.textContent = current ? current.toUpperCase() : 'State unknown';
+    }
+
+    const help = byId('recovery-help');
+    if (help) {
+      if (expired) {
+        help.textContent = EXPIRED_MESSAGE;
+      } else if (!status) {
+        help.textContent = 'Waiting for the machine status.';
+      } else if (!connected) {
+        help.textContent = 'Connect the machine in MakerLaser before unlocking.';
+      } else if (current === 'alarm') {
+        help.textContent =
+          'The machine is in Alarm and will not move or start until it is unlocked. Clear anything blocking the head, then press Unlock machine.';
+      } else if (stopSent) {
+        help.textContent =
+          'STOP was sent. If the machine display shows an alarm, press Unlock machine. Unlock never restarts the job.';
+      } else {
+        help.textContent =
+          'Only needed after an Alarm or a Stop that locked the controller. Unlock never starts the job or the laser.';
+      }
+    }
+
+    const feedback = byId('unlock-feedback');
+    if (feedback) {
+      if (unlockState) {
+        feedback.textContent = unlockState.message;
+        feedback.className = `feedback ${unlockState.tone}`;
+        feedback.hidden = false;
+      } else {
+        feedback.textContent = '';
+        feedback.hidden = true;
+      }
+    }
+
+    const details = byId('unlock-details');
+    const diagnostic = byId('unlock-diagnostic');
+    if (details && diagnostic) {
+      if (unlockState && unlockState.diagnostic) {
+        diagnostic.textContent = unlockState.diagnostic;
+        details.hidden = false;
+      } else {
+        details.open = false;
+        details.hidden = true;
+        diagnostic.textContent = '';
+      }
+    }
   }
 
   async function loadJob() {
@@ -438,6 +572,7 @@ function main() {
     }
     renderStatus();
     renderConnection();
+    renderUnlock();
 
     // The job's can_* flags depend on the machine and the desktop's user origin, so refresh them
     // periodically (and immediately after a connection or run-state change). Five status ticks
@@ -460,6 +595,7 @@ function main() {
   async function refreshState() {
     await loadJob();
     applyControls();
+    renderUnlock();
   }
 
   // STOP deliberately bypasses the `working` lock: it must still reach the machine while a jog,
@@ -469,8 +605,14 @@ function main() {
     try {
       const result = await api.stop();
       if (handleExpired(result)) return;
-      if (!result.ok) showError(apiErrorMessage(result));
-      else clearError();
+      if (!result.ok) {
+        showError(apiErrorMessage(result));
+      } else {
+        clearError();
+        // Stop soft-resets the controller, which can leave it in Alarm. Keep the recovery
+        // guidance up until Unlock or a fresh Start resolves it.
+        stopSent = true;
+      }
     } catch {
       showError('Could not reach MakerLaser. Check the Wi-Fi connection.');
     }
@@ -478,22 +620,63 @@ function main() {
   }
 
   async function runAction(action) {
-    if (expired || working) return;
+    if (expired || working) return undefined;
     if (networkError) {
       showError('MakerLaser is not reachable. Check the Wi-Fi connection and try again.');
-      return;
+      return undefined;
     }
     working = true;
     applyControls();
+    let outcome;
     try {
       const result = await action();
-      if (handleExpired(result)) return;
+      outcome = result;
+      if (handleExpired(result)) return undefined;
       if (!result.ok) showError(apiErrorMessage(result));
       else clearError();
     } catch {
       showError('Could not reach MakerLaser. Check the Wi-Fi connection.');
     } finally {
       working = false;
+      await refreshState();
+    }
+    return outcome;
+  }
+
+  // Unlock deliberately goes through the same `working` guard as every other action, so a
+  // double tap (or a tap while another request is outstanding) cannot submit it twice.
+  async function unlockMachine() {
+    if (expired || working) return;
+    if (networkError) {
+      showError('MakerLaser is not reachable. Check the Wi-Fi connection and try again.');
+      return;
+    }
+    working = true;
+    unlockPending = true;
+    unlockState = null;
+    applyControls();
+    renderUnlock();
+    try {
+      const result = await api.unlock();
+      if (handleExpired(result)) return;
+      unlockState = unlockFeedback(result);
+      if (result.ok) {
+        clearError();
+        const outcome = result.data && result.data.outcome;
+        if (outcome === 'unlocked' || outcome === 'not_ready') stopSent = false;
+      } else {
+        showError(apiErrorMessage(result));
+      }
+    } catch {
+      unlockState = {
+        tone: 'danger',
+        message: 'Could not reach MakerLaser. Check the Wi-Fi connection.',
+        diagnostic: 'Command $X · no HTTP response; it may not have been sent.',
+      };
+      showError(unlockState.message);
+    } finally {
+      working = false;
+      unlockPending = false;
       await refreshState();
     }
   }
@@ -565,6 +748,9 @@ function main() {
   const stopButton = byId('stop');
   if (stopButton) stopButton.addEventListener('click', () => void stopNow());
 
+  const unlockButton = byId('unlock');
+  if (unlockButton) unlockButton.addEventListener('click', () => void unlockMachine());
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) loop.pause();
     else loop.resume();
@@ -578,6 +764,7 @@ function main() {
   }
 
   renderConnection();
+  renderUnlock();
   applyControls();
   void loadJob();
   if (document.hidden) loop.pause();

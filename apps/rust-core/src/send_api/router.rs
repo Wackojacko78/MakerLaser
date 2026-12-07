@@ -3,16 +3,19 @@ use std::sync::TryLockError;
 
 use uuid::Uuid;
 
+use makerlaser_machine::MachineState;
+
 use crate::commands::machine_cmds::{
     jog_machine_with, prepared_frame_plan, prepared_start_plan, run_frame, run_prepared_job,
-    stop_machine, validate_jog_values,
+    stop_machine, unlock_machine, validate_jog_values, UnlockReport,
 };
 use crate::prepared::PreparedJob;
 use crate::state::{lock, AppState};
 
 use super::auth::{is_lan_peer, secure_eq, token_from_headers};
 use super::protocol::{
-    ApiRequest, ApiResponse, JobResponse, JogRequest, StatusResponse, MAX_BODY_BYTES,
+    ApiRequest, ApiResponse, JobResponse, JogRequest, StatusResponse, UnlockOutcome,
+    UnlockResponse, MAX_BODY_BYTES,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +26,7 @@ enum Route {
     Frame,
     Start,
     Stop,
+    Unlock,
 }
 
 struct Authenticated {
@@ -65,6 +69,7 @@ pub(crate) fn handle_request(
         Route::Frame => frame(request, state, &authenticated),
         Route::Start => start(state, &authenticated, app),
         Route::Stop => stop(request, state),
+        Route::Unlock => unlock(request, state),
     }
 }
 
@@ -76,6 +81,7 @@ fn route_for(method: &str, path: &str) -> Result<Route, ApiResponse> {
         ("POST", "/api/frame") => Route::Frame,
         ("POST", "/api/start") => Route::Start,
         ("POST", "/api/stop") => Route::Stop,
+        ("POST", "/api/unlock") => Route::Unlock,
         _ => {
             return if let Some(allow) = allowed_method(path) {
                 Err(ApiResponse::method_not_allowed(allow))
@@ -94,7 +100,7 @@ fn route_for(method: &str, path: &str) -> Result<Route, ApiResponse> {
 fn allowed_method(path: &str) -> Option<&'static str> {
     match path {
         "/api/job" | "/api/status" => Some("GET"),
-        "/api/jog" | "/api/frame" | "/api/start" | "/api/stop" => Some("POST"),
+        "/api/jog" | "/api/frame" | "/api/start" | "/api/stop" | "/api/unlock" => Some("POST"),
         _ => None,
     }
 }
@@ -298,6 +304,87 @@ fn stop(request: &ApiRequest<'_>, state: &AppState) -> ApiResponse {
     match stop_machine(state) {
         Ok(()) => ApiResponse::ok(),
         Err(message) => machine_failure(message),
+    }
+}
+
+/// Clears an alarm lock. Like Stop and Status this needs no prepared job, so a phone can
+/// still recover the machine after the desktop moved on to another project.
+fn unlock(request: &ApiRequest<'_>, state: &AppState) -> ApiResponse {
+    if !request.body.is_empty() {
+        return unexpected_body();
+    }
+    if state.job_running.load(Ordering::SeqCst) {
+        return busy();
+    }
+    match unlock_machine(state) {
+        Ok(report) => unlock_response(report),
+        Err(message) => unlock_failure(message),
+    }
+}
+
+/// Turns the state read back after `$X` into an honest answer. A successful HTTP request
+/// alone is never treated as proof that the machine is unlocked.
+fn unlock_response(report: UnlockReport) -> ApiResponse {
+    match report.state {
+        Some(MachineState::Alarm) => ApiResponse::error(
+            409,
+            "machine_locked",
+            "The machine is still in Alarm after Unlock. Check for a triggered limit switch, a blocked axis or another alarm cause, then try again.",
+        ),
+        Some(MachineState::Idle) => ApiResponse::json(
+            200,
+            &UnlockResponse {
+                ok: true,
+                outcome: UnlockOutcome::Unlocked,
+                machine_state: Some(MachineState::Idle),
+                message: "The machine is unlocked. Check the head position before framing or starting.".to_string(),
+            },
+        ),
+        Some(other) => ApiResponse::json(
+            200,
+            &UnlockResponse {
+                ok: true,
+                outcome: UnlockOutcome::NotReady,
+                machine_state: Some(other),
+                message: format!(
+                    "Unlock was accepted, but the machine reports {}. Resolve that before starting.",
+                    format!("{other:?}").to_uppercase()
+                ),
+            },
+        ),
+        None => ApiResponse::json(
+            200,
+            &UnlockResponse {
+                ok: true,
+                outcome: UnlockOutcome::Sent,
+                machine_state: None,
+                message: "Unlock sent, but the machine state could not be read. Check the machine display before starting.".to_string(),
+            },
+        ),
+    }
+}
+
+/// Unlock-specific errors keep the reason visible instead of collapsing everything into a
+/// generic machine error: a controller that stays alarmed is "locked", a lost reply is a
+/// timeout that may still have reached the machine.
+fn unlock_failure(message: String) -> ApiResponse {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("alarm") {
+        ApiResponse::error(
+            409,
+            "machine_locked",
+            format!("{message} Check the machine, then try Unlock again."),
+        )
+    } else if lower.contains("timed out") {
+        ApiResponse::error(
+            409,
+            "machine_timeout",
+            format!(
+                "{message}. The command may have been sent; check the machine before trying again."
+            ),
+        )
+    } else {
+        machine_failure(message)
     }
 }
 
@@ -555,6 +642,10 @@ mod tests {
         let wrong = call(&state, "GET", "/api/start", Some(&token), None, b"");
         assert_eq!(wrong.status, 405);
         assert_eq!(wrong.header("Allow"), Some("POST"));
+
+        let wrong = call(&state, "GET", "/api/unlock", Some(&token), None, b"");
+        assert_eq!(wrong.status, 405);
+        assert_eq!(wrong.header("Allow"), Some("POST"));
     }
 
     #[test]
@@ -735,6 +826,103 @@ mod tests {
         let start = call(&state, "POST", "/api/start", Some(&token), None, b"");
         assert_eq!(start.status, 409);
         assert_eq!(json(&start)["error"]["code"], "busy");
+
+        let unlock = call(&state, "POST", "/api/unlock", Some(&token), None, b"");
+        assert_eq!(unlock.status, 409);
+        assert_eq!(json(&unlock)["error"]["code"], "busy");
+    }
+
+    #[test]
+    fn unlock_requires_authentication_and_rejects_a_body() {
+        let (state, token) = prepared_state();
+
+        let missing = call(&state, "POST", "/api/unlock", None, None, b"");
+        assert_eq!(missing.status, 401);
+
+        let wrong = call(&state, "POST", "/api/unlock", Some("wrong"), None, b"");
+        assert_eq!(wrong.status, 401);
+
+        let with_body = call(&state, "POST", "/api/unlock", Some(&token), None, b"{}");
+        assert_eq!(with_body.status, 400);
+    }
+
+    #[test]
+    fn a_valid_unlock_reaches_the_machine_and_keeps_the_prepared_job() {
+        let (state, token) = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+
+        let response = call(&state, "POST", "/api/unlock", Some(&token), None, b"");
+
+        assert_eq!(response.status, 200);
+        let value = json(&response);
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["outcome"], "unlocked");
+        assert_eq!(value["machine_state"], "idle");
+        assert!(!state.job_running.load(Ordering::SeqCst));
+        assert!(state.prepared.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn unlock_reports_busy_instead_of_queueing_on_the_controller() {
+        let (state, token) = prepared_state();
+        connect_machine(&state, String::new(), 115_200, true).unwrap();
+        let held = state.controller.lock().unwrap();
+
+        let response = call(&state, "POST", "/api/unlock", Some(&token), None, b"");
+
+        assert_eq!(response.status, 409);
+        assert_eq!(json(&response)["error"]["code"], "busy");
+        drop(held);
+    }
+
+    #[test]
+    fn unlock_reports_a_disconnected_machine() {
+        let (state, token) = prepared_state();
+
+        let response = call(&state, "POST", "/api/unlock", Some(&token), None, b"");
+
+        assert_eq!(response.status, 409);
+        assert_eq!(json(&response)["error"]["code"], "machine_disconnected");
+    }
+
+    #[test]
+    fn unlock_never_claims_success_from_an_alarmed_or_unconfirmed_state() {
+        let locked = unlock_response(UnlockReport {
+            state: Some(MachineState::Alarm),
+        });
+        assert_eq!(locked.status, 409);
+        assert_eq!(json(&locked)["error"]["code"], "machine_locked");
+
+        let unconfirmed = unlock_response(UnlockReport { state: None });
+        assert_eq!(unconfirmed.status, 200);
+        let value = json(&unconfirmed);
+        assert_eq!(value["outcome"], "sent");
+        assert!(value["machine_state"].is_null());
+        assert!(value["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read"));
+
+        let hold = unlock_response(UnlockReport {
+            state: Some(MachineState::Hold),
+        });
+        assert_eq!(hold.status, 200);
+        assert_eq!(json(&hold)["outcome"], "not_ready");
+    }
+
+    #[test]
+    fn a_poisoned_controller_lock_is_an_internal_error_not_a_success() {
+        let (state, token) = prepared_state();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = state.controller.lock().unwrap();
+            panic!("poison the controller lock");
+        }));
+        assert!(poisoned.is_err());
+
+        let response = call(&state, "POST", "/api/unlock", Some(&token), None, b"");
+
+        assert_eq!(response.status, 500);
+        assert_eq!(json(&response)["error"]["code"], "internal");
     }
 
     #[test]

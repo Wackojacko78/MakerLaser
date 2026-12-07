@@ -18,6 +18,12 @@
 - Private LAN address selection is conservative: normal 10/8, 172.16/12 and 192.168/16 addresses
   are preferred, APIPA is only a fallback, and identifiable virtual/VPN/container adapters,
   loopback and public addresses are ignored. Multiple candidates require a user choice.
+- Phone remote: **Unlock machine** in a Machine recovery card, for the Alarm lock that a STOP can
+  leave behind. It calls the authenticated `POST /api/unlock` route, which sends `$X` through the
+  desktop's existing controller connection and reads the state back. The page reports
+  `unlocked`, `not_ready` (for example Hold) or `sent` (unconfirmed), never claims readiness from
+  the HTTP response alone, and keeps Jog, Frame and Start disabled while the machine reports
+  Alarm. Unlock never restarts the stopped job or switches the laser on.
 
 **Drawing and text**
 - Rectangle, ellipse, polygon, star and text tools: drag or click on the canvas, type exact sizes

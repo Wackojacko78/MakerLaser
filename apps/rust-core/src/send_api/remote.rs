@@ -51,6 +51,16 @@ mod tests {
     }
 
     #[test]
+    fn phone_page_exposes_a_named_unlock_control() {
+        assert!(INDEX_HTML.contains("Machine recovery"));
+        assert!(INDEX_HTML.contains("id=\"unlock\""));
+        assert!(INDEX_HTML.contains("Unlock machine"));
+        assert!(INDEX_HTML.contains("aria-live=\"polite\""));
+        assert!(REMOTE_JS.contains("'/api/unlock'"));
+        assert!(REMOTE_CSS.contains("button.unlock"));
+    }
+
+    #[test]
     fn fixed_assets_only_answer_get() {
         assert!(static_response("GET", "/").is_some());
         assert!(static_response("GET", "/index.html").is_some());

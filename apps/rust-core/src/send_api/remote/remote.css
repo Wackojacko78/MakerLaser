@@ -125,6 +125,41 @@ h2 { font-size: 16px; color: #91e9f4; }
 button.start { background: var(--accent-dark); border-color: #11bfd9; color: #eaffff; }
 button.start:hover:not(:disabled) { background: #0a95af; }
 
+.recovery { border-color: #3b4d5d; }
+.recovery.attention { border-color: var(--warn); box-shadow: inset 0 0 0 1px #ffb02033; }
+.recovery .card-title { margin-bottom: 8px; }
+.recovery p { line-height: 1.45; }
+.recovery.attention #recovery-help { color: #ffd48a; }
+button.unlock {
+  margin-top: 12px;
+  min-height: 52px;
+  background: #3a2a06;
+  border-color: var(--warn);
+  color: #ffe0a6;
+}
+button.unlock:hover:not(:disabled) { background: #4d3808; }
+button.unlock[aria-busy='true'] { opacity: 0.72; }
+
+.feedback {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.feedback.ok { background: #0b2f1f; border: 1px solid var(--ok); color: #b8ffd9; }
+.feedback.warn { background: #33270a; border: 1px solid var(--warn); color: #ffe0a6; }
+.feedback.danger { background: #3a1419; border: 1px solid var(--danger); color: #ffc2c8; }
+
+.diagnostic { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.diagnostic summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; }
+.diagnostic p { overflow-wrap: anywhere; }
+
+button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .control-bar {
   position: sticky;
   bottom: 0;

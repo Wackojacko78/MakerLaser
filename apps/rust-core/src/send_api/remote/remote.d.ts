@@ -20,6 +20,7 @@ export interface RemoteApi {
   frame(): Promise<ApiResult>;
   start(): Promise<ApiResult>;
   stop(): Promise<ApiResult>;
+  unlock(): Promise<ApiResult>;
 }
 
 export interface ControlAvailabilityInput {
@@ -29,6 +30,7 @@ export interface ControlAvailabilityInput {
   connected: boolean;
   busy: boolean;
   jobRunning: boolean;
+  machineState?: string;
   canJog: boolean;
   canFrame: boolean;
   canStart: boolean;
@@ -38,7 +40,14 @@ export interface ControlState {
   jog: boolean;
   frame: boolean;
   start: boolean;
+  unlock: boolean;
   stop: boolean;
+}
+
+export interface UnlockFeedback {
+  tone: 'ok' | 'warn' | 'danger';
+  message: string;
+  diagnostic: string;
 }
 
 export interface StartGate {
@@ -79,6 +88,9 @@ export function jogMove(
   dy: number,
 ): { dx: number; dy: number; feed: number };
 export function controlAvailability(input: ControlAvailabilityInput): ControlState;
+export function unlockFeedback(
+  result: ApiResult | null | undefined,
+): UnlockFeedback;
 export function createStartGate(start: () => Promise<unknown>): StartGate;
 export function createPollLoop(options: PollLoopOptions): PollLoop;
 export function createApi(token: string, fetchImpl?: typeof fetch): RemoteApi;

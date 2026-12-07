@@ -156,14 +156,16 @@ impl PreparedJob {
 /// Snapshots the current generated job, after checking it still matches the Rust project.
 /// The returned manifest contains no G-code.
 pub(crate) fn prepare_current_job(state: &AppState) -> Result<PreparedJobManifest, String> {
-    let prepared = {
-        let generated = lock(&state.generated)?;
-        let job = generated
-            .as_ref()
-            .ok_or_else(|| "Generate the toolpath first.".to_string())?;
-        let project = lock(&state.project)?;
-        PreparedJob::from_consistent_generation(job, &project)?
-    };
+    // Keep `generated` and `project` locked until the snapshot is installed. Otherwise a
+    // concurrent generate/open could replace the job (and clear `prepared`) after this function
+    // read the old pair but before it publishes the snapshot, leaving the phone able to start
+    // job output the desktop has already replaced.
+    let generated = lock(&state.generated)?;
+    let job = generated
+        .as_ref()
+        .ok_or_else(|| "Generate the toolpath first.".to_string())?;
+    let project = lock(&state.project)?;
+    let prepared = PreparedJob::from_consistent_generation(job, &project)?;
 
     if !prepared
         .extent
@@ -207,6 +209,8 @@ mod tests {
     use super::*;
     use crate::commands::machine_cmds::relative_placement_for;
     use makerlaser_project::SafetyReport;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn preparing_without_generated_output_is_rejected() {
@@ -353,6 +357,38 @@ mod tests {
         assert_eq!(manifest.line_count, raw.len());
         assert_eq!(manifest.width_mm, prepared.extent.width());
         assert_eq!(manifest.height_mm, prepared.extent.height());
+    }
+
+    #[test]
+    fn preparation_keeps_the_generated_job_locked_until_the_snapshot_is_published() {
+        let state = Arc::new(AppState::default());
+        crate::state::install_test_job(&state, StartFrom::Absolute);
+
+        // Hold the publish slot so preparation stops just before installing its snapshot.
+        let prepared_slot = state.prepared.lock().unwrap();
+        let worker_state = Arc::clone(&state);
+        let worker = std::thread::spawn(move || prepare_current_job(&worker_state));
+
+        // While preparation waits to publish, it must still hold `generated`, so a concurrent
+        // generate/new/open cannot replace the job and then have the old snapshot installed
+        // after its clear.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut holds_generated = false;
+        while Instant::now() < deadline {
+            if state.generated.try_lock().is_err() {
+                holds_generated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            holds_generated,
+            "preparation released the generated job before publishing the snapshot"
+        );
+
+        drop(prepared_slot);
+        worker.join().unwrap().unwrap();
+        assert!(state.prepared.lock().unwrap().is_some());
     }
 
     #[test]

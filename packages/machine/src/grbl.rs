@@ -228,6 +228,12 @@ fn send_line<L: Link>(link: &mut L, line: &str, timeout: Duration) -> Result<()>
     await_ack(link, timeout, None, &mut |_| {})
 }
 
+/// Clears an alarm lock. This is the only thing Unlock ever sends: `$X` does not command
+/// motion, switch the laser on or resume a stopped program.
+fn unlock_on<L: Link>(link: &mut L) -> Result<()> {
+    send_line(link, "$X", COMMAND_TIMEOUT)
+}
+
 fn query_status<L: Link>(link: &mut L, timeout: Duration) -> Result<GrblStatus> {
     link.send(b"?")?;
     let deadline = Instant::now() + timeout;
@@ -592,7 +598,7 @@ impl Controller for GrblController {
 
     fn unlock(&mut self) -> Result<()> {
         let link = self.link()?;
-        send_line(link, "$X", COMMAND_TIMEOUT)
+        unlock_on(link)
     }
 
     fn set_origin(&mut self) -> Result<()> {
@@ -949,6 +955,18 @@ mod tests {
         assert_eq!(command_timeout("$$"), COMMAND_TIMEOUT);
         assert_eq!(command_timeout("$32=1"), COMMAND_TIMEOUT);
         assert_eq!(command_timeout("g0 x1"), CONSOLE_MOTION_TIMEOUT);
+    }
+
+    #[test]
+    fn unlock_sends_exactly_the_x_command_and_nothing_else() {
+        let mut grbl = FakeGrbl::new();
+        grbl.state = "Alarm";
+        unlock_on(&mut grbl).unwrap();
+        assert_eq!(grbl.written_lines, vec!["$X".to_string()]);
+        assert!(
+            grbl.realtime_bytes.is_empty(),
+            "unlock must not send pause, resume or reset"
+        );
     }
 
     #[test]

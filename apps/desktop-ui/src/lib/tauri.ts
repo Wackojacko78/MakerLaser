@@ -3,6 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  DiscoveryReport,
   GenerateResponse,
   GrblStatus,
   ImportedArtwork,
@@ -35,6 +36,10 @@ export const api = {
   prepareJob: () => invoke<PreparedJobManifest>('prepare_job'),
   /** Tauri-only pairing info: the current token and private LAN address candidates. */
   sendPairing: () => invoke<SendPairing>('send_pairing'),
+
+  /** Explicit, cancellable search of the local private network for FluidNC/GRBL controllers. */
+  findLasers: () => invoke<DiscoveryReport>('machine_discover'),
+  cancelLaserDiscovery: () => invoke<void>('machine_discovery_cancel'),
 
   ports: () => invoke<SerialPortInfo[]>('list_serial_ports'),
   connect: (port: string, baud: number, simulate: boolean) =>

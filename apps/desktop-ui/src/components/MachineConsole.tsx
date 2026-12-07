@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { ask, save } from '@tauri-apps/plugin-dialog';
+import { LaserDiscoveryPanel } from '@/components/LaserDiscoveryPanel';
 import { NumberField } from '@/components/NumberField';
 import { PreflightDialog } from '@/components/PreflightDialog';
 import { frameFlow, startJobFlow, stopFlow } from '@/lib/actions';
@@ -455,6 +456,7 @@ export function MachineConsole() {
                   }`
                 : 'Not connected'}
           </small>
+          {network && !machine.useSimulator && <LaserDiscoveryPanel compact />}
         </div>
 
         {/* ---- manual control ---- */}

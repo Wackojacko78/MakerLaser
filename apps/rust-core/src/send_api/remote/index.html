@@ -61,6 +61,20 @@
     <button id="start" type="button" class="wide start">Start</button>
   </section>
 
+  <section id="recovery" class="card recovery">
+    <div class="card-title">
+      <h2>Machine recovery</h2>
+      <small id="recovery-state" class="muted">Waiting for status</small>
+    </div>
+    <p id="recovery-help" class="muted">Only needed after an Alarm or a Stop that locked the controller.</p>
+    <button id="unlock" type="button" class="wide unlock">Unlock machine</button>
+    <p id="unlock-feedback" class="feedback" role="status" aria-live="polite" hidden></p>
+    <details id="unlock-details" class="diagnostic" hidden>
+      <summary>Technical details</summary>
+      <p id="unlock-diagnostic" class="muted"></p>
+    </details>
+  </section>
+
   <footer class="control-bar">
     <button id="stop" type="button" class="stop">STOP</button>
   </footer>

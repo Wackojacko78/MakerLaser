@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use makerlaser_machine::GrblStatus;
+use makerlaser_machine::{GrblStatus, MachineState};
 use serde::{Deserialize, Serialize};
 
 use crate::prepared::PreparedJobManifest;
@@ -60,6 +60,27 @@ pub(crate) struct StatusResponse {
     pub busy: bool,
     pub job_running: bool,
     pub machine: Option<GrblStatus>,
+}
+
+/// What the machine reported after an accepted unlock. `ok` only means the request reached
+/// the controller; `outcome` says whether recovery was actually confirmed.
+#[derive(Serialize)]
+pub(crate) struct UnlockResponse {
+    pub ok: bool,
+    pub outcome: UnlockOutcome,
+    pub machine_state: Option<MachineState>,
+    pub message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnlockOutcome {
+    /// The controller left Alarm and reports Idle.
+    Unlocked,
+    /// The controller left Alarm but is not Idle (Hold, Door, ...).
+    NotReady,
+    /// `$X` was accepted, but the state could not be read back.
+    Sent,
 }
 
 #[derive(Deserialize)]

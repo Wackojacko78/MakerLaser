@@ -1,6 +1,6 @@
 # What has and has not been verified
 
-Last updated: 10 October 2026.
+Last updated: 7 December 2026.
 
 MakerLaser is checked at two levels, and they are kept apart on purpose:
 
@@ -67,6 +67,7 @@ one, add a row to the table above with the date and what you saw.
 | Fill outline pass | `docs/fill-and-ramp.md`, "Trying them on the laser" | |
 | Ramped power on score lines | `docs/fill-and-ramp.md`, "Trying them on the laser" | Needs `$32=1`. May show little difference with `M4`; see that document. |
 | What Pause does with the beam | `SAFETY.md`, last item of the checklist | If Pause leaves the beam on, do not rely on it: use STOP. |
+| Phone Unlock after STOP (Alarm recovery) | `STATUS.md`, "LATEST (2026-12-07)" checklist | Needs a real FluidNC board and an iPhone. Confirm Unlock sends only `$X`, never resumes the job, and that the page does not claim readiness until the controller reports Idle. |
 | Material presets | | The starter presets are conservative starting points, not tuned values. |
 
 ## Other things not verified
